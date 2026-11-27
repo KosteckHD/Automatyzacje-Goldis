@@ -293,7 +293,7 @@ async function main() {
     await page.getByRole("heading", { name: "Zaloguj się" }).waitFor({ state: "visible" });
     await page.getByLabel("Użytkownik").fill("synthetic.admin");
     await page.getByLabel("Hasło").fill("synthetic-password");
-    await page.getByRole("button", { name: "Przejdź do panelu" }).click();
+    await page.getByRole("button", { name: "Zaloguj się" }).click();
     await page.getByText("Anulowano", { exact: true }).waitFor({ state: "visible" });
     assert.deepEqual(pageErrors, [], "brak błędów JavaScript w przeglądarce");
 

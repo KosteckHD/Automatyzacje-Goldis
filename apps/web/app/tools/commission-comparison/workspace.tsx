@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } f
 import { loginHref } from "../../lib/return-to";
 import { polishCount } from "../../lib/ui-labels";
 import styles from "./workspace.module.css";
+import CommissionFindings from "./CommissionFindings";
+import CommissionFilePicker from "./CommissionFilePicker";
 
 type Source = "CRM" | "ASF" | "WARTA";
 type CommissionFile = { fileId: string; sourceType: Source | "DICTIONARY"; fileName: string; sha256: string; sizeBytes: number; validationState: string; uploadedAt: string };
@@ -21,8 +23,8 @@ type ReadState = "loading" | "ready" | "error";
 const api = "/api/tools/commission-comparison";
 const sourceLabels: Record<Source, string> = { CRM: "Lista polis CRM", ASF: "Raport ASF", WARTA: "Raport Warty" };
 const statusLabels: Record<string, string> = { queued: "W kolejce", running: "W trakcie", cancel_requested: "Anulowanie", cancelled: "Anulowano", failed: "Nie udało się", completed: "Zakończono", completed_with_findings: "Zakończono z pozycjami do sprawdzenia", draft: "Robocza", published: "Opublikowana", archived: "Archiwalna" };
-const findingLabels: Record<string, string> = { BRAK_PROWIZJI: "Brak rozliczenia", BLEDNY_PROCENT: "Niepasujący procent", BRAK_WERYFIKACJI_PROCENTU: "Brak stawki do sprawdzenia", DOPASOWANIE_NUMERU: "Niepewny numer", ROZNI_AGENCI: "Różni OFWCA" };
 const activeStates = new Set(["queued", "running", "cancel_requested"]);
+const resultPageSize = 100;
 
 function dateString(date: Date) { return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`; }
 function firstOfMonth() { const now = new Date(); return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`; }
@@ -35,7 +37,6 @@ export default function CommissionComparisonWorkspace() {
   const dictionaryRequest = useRef(0);
   const [tab, setTab] = useState<Tab>("analysis");
   const [resultView, setResultView] = useState(false);
-  const [uploadOpen, setUploadOpen] = useState(true);
   const [csrf, setCsrf] = useState("");
   const [signedIn, setSignedIn] = useState<boolean | null>(null);
   const [canExecute, setCanExecute] = useState(false);
@@ -55,6 +56,8 @@ export default function CommissionComparisonWorkspace() {
   const [company, setCompany] = useState("Wszystkie towarzystwa");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
+  const [storageKey, setStorageKey] = useState("");
+  const [reverseAuditPage, setReverseAuditPage] = useState(0);
   const [busy, setBusy] = useState(false);
   const [uploading, setUploading] = useState("");
   const [error, setError] = useState("");
@@ -86,6 +89,7 @@ export default function CommissionComparisonWorkspace() {
   }, []);
 
   useEffect(() => { if (resultView && (detail?.run.runId === runId || runListed)) resultHeadingRef.current?.focus({ preventScroll: true }); }, [detail?.run.runId, resultView, runId, runListed]);
+  useEffect(() => { setReverseAuditPage(0); }, [runId]);
 
   const reloadFiles = useCallback(async () => {
     setReadState((current) => ({ ...current, files: "loading" })); setReadErrors((current) => ({ ...current, files: "" }));
@@ -117,10 +121,10 @@ export default function CommissionComparisonWorkspace() {
     let live = true;
     void (async () => {
       try {
-        const me = await json<{ csrfToken?: string; tools?: Array<{ toolId: string; canExecute?: boolean; canDownloadResults?: boolean }> }>(await fetch("/api/auth/me", { credentials: "same-origin", cache: "no-store" }));
+        const me = await json<{ csrfToken?: string; userId?: string; tenantId?: string; tools?: Array<{ toolId: string; canExecute?: boolean; canDownloadResults?: boolean }> }>(await fetch("/api/auth/me", { credentials: "same-origin", cache: "no-store" }));
         if (!live) return;
         const access = me.tools?.find((item) => item.toolId === "commission-comparison");
-        setSignedIn(true); setCsrf(me.csrfToken ?? ""); setCanExecute(access?.canExecute === true); setCanDownload(access?.canDownloadResults === true);
+        setSignedIn(true); setStorageKey(me.userId && me.tenantId ? `commission-ignored-products:${me.tenantId}:${me.userId}` : ""); setCsrf(me.csrfToken ?? ""); setCanExecute(access?.canExecute === true); setCanDownload(access?.canDownloadResults === true);
         await Promise.allSettled([reloadFiles(), reloadVersions(), reloadRuns()]);
       } catch (cause) { if (live) { if ((cause as { status?: number }).status === 401) setSignedIn(false); else setError(cause instanceof Error ? cause.message : "Nie udało się wczytać porównywarki."); } }
     })();
@@ -156,14 +160,14 @@ export default function CommissionComparisonWorkspace() {
   const currentVersion = versions.find((item) => item.dictionaryVersionId === versionId);
   const hasCrm = selected.some((item) => item.sourceType === "CRM");
   const hasReport = selected.some((item) => item.sourceType === "ASF" || item.sourceType === "WARTA");
-  const validDateRange = Boolean(start && end && start <= end);
+  const validDateRange = Boolean(start && end && start < end);
   const canStart = hasCrm && hasReport && Boolean(activeVersion) && validDateRange && readState.files === "ready" && readState.versions === "ready" && readState.dictionary === "ready" && !busy && !uploading;
   const readinessMessage = !canExecute ? "To konto może przeglądać wyniki, ale nie ma prawa uruchamiać analiz."
     : readState.files === "loading" ? "Pobieram listę plików źródłowych."
       : readState.files === "error" ? "Nie udało się odczytać plików. Ponów ładowanie przed uruchomieniem."
         : readState.versions === "loading" || readState.dictionary === "loading" ? "Sprawdzam aktywny słownik prowizji."
           : readState.versions === "error" || readState.dictionary === "error" ? "Nie udało się potwierdzić stanu słownika. Ponów odczyt przed uruchomieniem."
-            : !validDateRange ? "Ustaw prawidłowy zakres dat."
+            : !validDateRange ? "Data „Do” musi być późniejsza niż data „Od”."
               : !hasCrm && !hasReport ? "Zaznacz plik CRM oraz przynajmniej jeden raport ASF lub Warty."
                 : !hasCrm ? "Zaznacz plik CRM."
                   : !hasReport ? "Zaznacz raport ASF lub Warty."
@@ -180,11 +184,34 @@ export default function CommissionComparisonWorkspace() {
       const uploaded = await json<{ fileId?: string; dictionaryVersionId?: string }>(await fetch(path, { method: "POST", credentials: "same-origin", headers: { "X-CSRF-Token": csrf }, body: form }));
       await Promise.all([reloadFiles(), reloadVersions()]);
       setNotice(source === "DICTIONARY" ? "Utworzono wersję roboczą słownika. Sprawdź ją i opublikuj przed użyciem." : `Dodano plik: ${file.name}`);
-      if (source !== "DICTIONARY") setUploadOpen(false);
       if (source !== "DICTIONARY" && uploaded.fileId) setSelectedFiles((values) => values.includes(uploaded.fileId!) ? values : [...values, uploaded.fileId!]);
       if (source === "DICTIONARY" && uploaded.dictionaryVersionId) setVersionId(uploaded.dictionaryVersionId);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Nie udało się przesłać pliku."); }
     finally { setUploading(""); }
+  };
+
+  const uploadFiles = async (source: Source, files: File[]) => {
+    if (!files.length) return;
+    setError(""); setNotice(""); setUploading(source);
+    const added: string[] = [];
+    const failed: string[] = [];
+    try {
+      for (const file of files) {
+        try {
+          const form = new FormData(); form.append("file", file); form.append("sourceType", source);
+          const uploaded = await json<{ fileId: string }>(await fetch(`${api}/files`, { method: "POST", credentials: "same-origin", headers: { "X-CSRF-Token": csrf }, body: form }));
+          added.push(uploaded.fileId);
+        } catch (cause) {
+          failed.push(`${file.name}: ${cause instanceof Error ? cause.message : "Nie udało się przesłać pliku."}`);
+        }
+      }
+      if (added.length) {
+        setSelectedFiles((values) => [...new Set([...values, ...added])]);
+        setNotice(`Dodano ${polishCount(added.length, "plik", "pliki", "plików")}. Możesz dodać kolejne przed uruchomieniem analizy.`);
+        await reloadFiles().catch(() => undefined);
+      }
+      if (failed.length) setError(`Nie przesłano: ${failed.join("; ")}. Spróbuj ponownie.`);
+    } finally { setUploading(""); }
   };
 
   const createRun = async () => {
@@ -256,6 +283,9 @@ export default function CommissionComparisonWorkspace() {
   if (signedIn === false) return <main className={`${styles.workspace} lead-content platform-content`}><div className="lead-page-heading"><div><h1>Porównywarka prowizji</h1><p>Zaloguj się do Goldis, aby wczytać pliki i sprawdzić rozliczenia.</p></div></div><a className="lead-primary" href={loginHref("/tools/commission-comparison", window.location.origin)}>Przejdź do logowania</a>{error && <p className={styles.error} role="alert">{error}</p>}</main>;
 
   const issueRows = [...(detail?.result?.issues ?? []), ...(detail?.result?.unresolved ?? [])];
+  const reverseAuditRows = detail?.result?.reverse_audit?.rows ?? [];
+  const reverseAuditPageCount = Math.max(1, Math.ceil(reverseAuditRows.length / resultPageSize));
+  const visibleReverseAuditRows = reverseAuditRows.slice(reverseAuditPage * resultPageSize, (reverseAuditPage + 1) * resultPageSize);
   return <main className={`${styles.workspace} lead-content platform-content`}>
     <div className="lead-page-heading"><div><h1>Porównywarka prowizji</h1><p>Sprawdź kompletność rozliczeń ASF i Warty oraz zgodność procentów z wersją słownika przypiętą do analizy.</p></div><span className="lead-count-tag">{readState.versions === "loading" || readState.dictionary === "loading" ? "Sprawdzam słownik…" : readState.versions === "error" || readState.dictionary === "error" ? "Nie udało się odczytać słownika" : activeVersion ? `Słownik v${activeVersion.versionNumber} aktywny` : "Brak opublikowanego słownika"}</span></div>
     {error && <p className={styles.error} role="alert">{error}</p>}{notice && <p className={styles.notice} role="status">{notice}</p>}
@@ -265,28 +295,23 @@ export default function CommissionComparisonWorkspace() {
       {!resultView && <>
       <section className={`lead-panel ${styles.panel}`}>
         <header className={styles.sectionHeading}><div><h2>Pliki źródłowe</h2><p>Dodaj zestaw danych dla wybranego okresu. Identyczne pliki zostaną wykryte po zawartości.</p></div><span>{readState.files === "loading" ? "Wczytuję pliki…" : readState.files === "error" ? "Lista niedostępna" : polishCount(files.filter((file) => file.sourceType !== "DICTIONARY").length, "plik", "pliki", "plików")}</span></header>
-        <details className={styles.uploadDetails} open={uploadOpen} onToggle={(event) => setUploadOpen(event.currentTarget.open)}>
-          <summary>{uploadOpen ? "Wybór plików" : "Dodaj pliki źródłowe"}</summary>
-          <div className={styles.uploadGrid}>{(["CRM", "ASF", "WARTA"] as Source[]).map((source) => <label className={styles.uploadSlot} key={source}><strong>{sourceLabels[source]}</strong><span>Arkusz Excel .xlsx</span><input type="file" accept=".xlsx" disabled={!canExecute || Boolean(uploading)} onChange={(event: ChangeEvent<HTMLInputElement>) => { void upload(source, event.currentTarget.files?.[0]); event.currentTarget.value = ""; }} /><b>{uploading === source ? "Wczytywanie…" : "Wybierz plik"}</b></label>)}</div>
-        </details>
         {readState.files === "error" && <div className={styles.error} role="alert"><span>{readErrors.files}</span><button type="button" className="lead-secondary" onClick={() => void reloadFiles().catch(() => undefined)}>Ponów ładowanie plików</button></div>}
         {readState.versions === "error" && <div className={styles.error} role="alert"><span>{readErrors.versions}. Ostatnie poprawne wersje pozostają widoczne.</span><button type="button" className="lead-secondary" onClick={() => void reloadVersions().catch(() => undefined)}>Ponów odczyt wersji</button></div>}
         {readState.dictionary === "error" && <div className={styles.error} role="alert"><span>{readErrors.dictionary}. Ostatnio wczytane pozycje pozostają widoczne.</span><button type="button" className="lead-secondary" onClick={() => void loadDictionary(versionId).catch(() => undefined)}>Ponów odczyt słownika</button></div>}
         {readState.files === "ready" && files.filter((file) => file.sourceType !== "DICTIONARY").length === 0 && <p className={styles.emptyState}>Nie dodano jeszcze plików. Dodaj CRM oraz co najmniej jeden raport ASF lub Warty.</p>}
         {readState.files === "loading" && <p className={styles.muted} role="status">Wczytuję pliki źródłowe…</p>}
-        <div className={`${styles.tableScroll} ${styles.fileTable}`}><table><thead><tr><th>Do analizy</th><th>Rodzaj</th><th>Plik</th><th>Rozmiar</th><th>Dodano</th></tr></thead><tbody>{files.filter((file) => file.sourceType !== "DICTIONARY").map((file) => <tr key={file.fileId}><td><label className={styles.fileSelect}><input type="checkbox" aria-label={`Uwzględnij ${file.fileName}`} checked={selectedFiles.includes(file.fileId)} onChange={(event) => setSelectedFiles((ids) => event.target.checked ? [...ids, file.fileId] : ids.filter((id) => id !== file.fileId))} /></label></td><td>{sourceLabels[file.sourceType as Source]}</td><td className={styles.fileName}>{file.fileName}</td><td>{(file.sizeBytes / 1048576).toFixed(2)} MB</td><td>{new Date(file.uploadedAt).toLocaleDateString("pl-PL")}</td></tr>)}</tbody></table></div>
-        <ul className={styles.mobileFiles} aria-label="Pliki do analizy">{files.filter((file) => file.sourceType !== "DICTIONARY").map((file) => <li key={file.fileId}><label><input type="checkbox" aria-label={`Uwzględnij ${file.fileName}`} checked={selectedFiles.includes(file.fileId)} onChange={(event) => setSelectedFiles((ids) => event.target.checked ? [...ids, file.fileId] : ids.filter((id) => id !== file.fileId))} /><span><strong>{sourceLabels[file.sourceType as Source]}</strong><span className={styles.fileName}>{file.fileName}</span><small>{(file.sizeBytes / 1048576).toFixed(2)} MB · dodano {new Date(file.uploadedAt).toLocaleDateString("pl-PL")}</small></span></label></li>)}</ul>
+        <CommissionFilePicker files={files} selectedFiles={selectedFiles} setSelectedFiles={setSelectedFiles} uploadFiles={uploadFiles} canExecute={canExecute} uploading={uploading} csrfToken={csrf} onFileDeleted={(id) => setFiles((current) => current.filter((file) => file.fileId !== id))} />
       </section>
       {!resultView && <section className={`lead-panel ${styles.panel} ${styles.analysisControls}`} aria-labelledby="commission-analysis-controls">
         <header className={styles.sectionHeading}><div><h2 id="commission-analysis-controls">Zakres analizy</h2><p>Wybierz daty, dla których mają zostać sprawdzone rozliczenia.</p></div></header>
-        <div className={styles.dateRange}><label>Od<input type="date" value={start} max={end || undefined} onChange={(event) => setStart(event.target.value)} /></label><label>Do<input type="date" value={end} min={start || undefined} onChange={(event) => setEnd(event.target.value)} /></label></div>
+        <div className={styles.dateRange}><label>Od<input type="date" value={start} onChange={(event) => setStart(event.target.value)} /></label><label>Do<input type="date" value={end} onChange={(event) => setEnd(event.target.value)} /></label></div>
         <div className={styles.readiness} role="status"><p id="commission-readiness-message">{readinessMessage}</p>{(!activeVersion || readState.versions === "error" || readState.dictionary === "error") && <button className="lead-secondary" type="button" onClick={() => changeView("dictionary")}>Otwórz słownik prowizji</button>}</div>
         <button className="lead-primary" type="button" disabled={!canStart} aria-describedby="commission-readiness-message" onClick={() => void createRun()}>{busy ? "Uruchamiam analizę…" : "Uruchom analizę"}</button>
       </section>}
       </>}
-      {resultView && displayRun && <section className={`lead-panel ${styles.panel}`} aria-labelledby="commission-result-heading"><header className={styles.sectionHeading}><div><h2 id="commission-result-heading" ref={resultHeadingRef} tabIndex={-1}>Wynik analizy</h2><p>{detail?.run.start ?? displayRun.startDate} – {detail?.run.end ?? displayRun.endDate} · {statusLabels[detail?.run.status ?? displayRun.status] ?? displayRun.status}</p></div><div className={styles.actionGroup}><button type="button" className="lead-secondary" onClick={() => changeView("history")}>Wróć do historii</button>{activeStates.has(displayRun.status) && canExecute && <button type="button" className={styles.cancelButton} disabled={busy} onClick={() => void cancelRun()}>Anuluj</button>}{detail?.result && canDownload && <button className="lead-secondary" type="button" disabled={busy} onClick={() => void download()}>Pobierz Excel</button>}</div></header>
+      {resultView && displayRun && <section className={`lead-panel ${styles.panel}`} aria-labelledby="commission-result-heading"><header className={styles.sectionHeading}><div><h2 id="commission-result-heading" ref={resultHeadingRef} tabIndex={-1}>Wynik analizy</h2><p>{detail?.run.start ?? displayRun.startDate} – {detail?.run.end ?? displayRun.endDate} · {statusLabels[detail?.run.status ?? displayRun.status] ?? displayRun.status}</p></div><div className={styles.actionGroup}><button type="button" className="lead-secondary" onClick={() => changeView("history")}>Wróć do historii</button>{activeStates.has(displayRun.status) && canExecute && <button type="button" className={styles.cancelButton} disabled={busy} onClick={() => void cancelRun()}>Anuluj</button>}{detail?.result && canDownload && <span className={styles.exportControl}><button className="lead-secondary" type="button" disabled={busy} onClick={() => void download()}>Pobierz Excel</button><small>Excel zawiera arkusze: Podsumowanie, Problemy, Do wyjaśnienia i Pozycje. Tabela rozliczeń bez odpowiednika w CRM pozostaje w widoku.</small></span>}</div></header>
         {detailLoadError && !detail?.result && <div className={styles.error} role="alert">Nie udało się otworzyć tego wyniku: {detailLoadError} <button type="button" className="lead-secondary" onClick={() => changeView("history")}>Wróć do historii</button></div>}
-        {detail?.result ? <><div className={styles.summaryStrip}>{[["policies", "polisy"], ["matched_policies", "dopasowano"], ["missing_policies", "bez rozliczenia"], ["wrong_rate_rows", "niezgodne %"], ["unverified_rate_rows", "bez oceny %"], ["candidate_policies", "niepewne numery"]].map(([key, label]) => <div key={key}><strong>{detail.result?.summary[key] ?? 0}</strong><span>{label}</span></div>)}</div><div className={styles.tableScroll}><table className={styles.findings}><thead><tr><th>Problem</th><th>TU</th><th>Numer CRM</th><th>Numer raportu</th><th>Klient / data CRM</th><th>OFWCA</th><th>Ryzyko</th><th>Otrzymano</th><th>Oczekiwano</th><th>Źródło / powód</th></tr></thead><tbody>{issueRows.slice(0, 500).map((row, index) => <tr key={`${String(row.policy_id)}-${String(row.kind)}-${index}`}><td>{findingLabels[String(row.kind)] ?? String(row.kind ?? "Do sprawdzenia")}</td><td>{String(row.insurer ?? "—")}</td><td className={styles.mono}>{String(row.number ?? "—")}</td><td className={styles.mono}>{String(row.report_number || "—")}</td><td>{String(row.customer || "—")}<br />{String(row.issued || "—")}</td><td>{String(row.agent || "Nieustalony")}</td><td>{String(row.risk || "—")}</td><td>{row.actual_rate == null ? "—" : `${row.actual_rate}%`}</td><td>{row.expected_rate == null ? "—" : `${row.expected_rate}%`}</td><td>{[row.file, row.sheet, row.row].filter(Boolean).join(" · ") || String(row.reason ?? "")}</td></tr>)}{issueRows.length === 0 && <tr><td colSpan={10} className={styles.empty}>Nie znaleziono pozycji wymagających sprawdzenia.</td></tr>}</tbody></table></div><p className={styles.footnote}>Brak rozliczenia dotyczy dostarczonych plików. Rozbieżność stawki wymaga oceny warunków TU.</p>{detail.result.reverse_audit?.rows?.length > 0 && <details className={styles.reverse}><summary>Rozliczenia bez odpowiednika w CRM ({detail.result.reverse_audit.rows.length})</summary><p>{detail.result.reverse_audit.note}</p><div className={styles.tableScroll}><table><thead><tr><th>TU</th><th>Numer</th><th>Źródło</th><th>Data umowy / zakres</th><th>Wiersze</th><th>OFWCA</th></tr></thead><tbody>{detail.result.reverse_audit.rows.slice(0, 200).map((row, index) => <tr key={index}><td>{String(row.insurer ?? "—")}</td><td>{String(row.number ?? "—")}</td><td>{String(row.source_type ?? "—")}</td><td>{String(row.date_scope ?? "Brak daty")}<br />{Array.isArray(row.dates) ? row.dates.join(", ") : ""}</td><td>{String(row.rows ?? 0)}</td><td>{Array.isArray(row.agents) ? row.agents.join(", ") : "—"}</td></tr>)}</tbody></table></div></details>}</> : <p className={styles.muted}>{displayRun.status === "failed" ? `Analiza zakończyła się błędem: ${displayRun.errorCode ?? "błąd przetwarzania"}.` : "Analiza jest w toku lub ładuje szczegóły. Stan odświeża się automatycznie."}</p>}</section>}
+        {detail?.result ? <><div className={styles.summaryStrip}>{[["policies", "polisy"], ["matched_policies", "dopasowano"], ["missing_policies", "bez rozliczenia"], ["wrong_rate_rows", "niezgodne %"], ["unverified_rate_rows", "bez oceny %"], ["candidate_policies", "niepewne numery"]].map(([key, label]) => <div key={key}><strong>{detail.result?.summary[key] ?? 0}</strong><span>{label}</span></div>)}</div><CommissionFindings key={runId} rows={issueRows} storageKey={storageKey} /><p className={styles.footnote}>Brak rozliczenia dotyczy dostarczonych plików. Rozbieżność stawki wymaga oceny warunków TU.</p>{detail.result.reverse_audit?.rows?.length > 0 && <details className={styles.reverse}><summary>Rozliczenia bez odpowiednika w CRM ({detail.result.reverse_audit.rows.length})</summary><p>{detail.result.reverse_audit.note}</p><div className={styles.tableScroll}><table><thead><tr><th>TU</th><th>Numer</th><th>Źródło</th><th>Data umowy / zakres</th><th>Wiersze</th><th>OFWCA</th></tr></thead><tbody>{visibleReverseAuditRows.map((row, index) => <tr key={index}><td>{String(row.insurer ?? "—")}</td><td>{String(row.number ?? "—")}</td><td>{String(row.source_type ?? "—")}</td><td>{String(row.date_scope ?? "Brak daty")}<br />{Array.isArray(row.dates) ? row.dates.join(", ") : ""}</td><td>{String(row.rows ?? 0)}</td><td>{Array.isArray(row.agents) ? row.agents.join(", ") : "—"}</td></tr>)}</tbody></table></div>{reverseAuditRows.length > 0 && <div className={styles.resultPagination}><span aria-live="polite">Pokazano {reverseAuditPage * resultPageSize + 1}–{Math.min((reverseAuditPage + 1) * resultPageSize, reverseAuditRows.length)} z {reverseAuditRows.length} pozycji</span>{reverseAuditRows.length > resultPageSize && <div><button type="button" disabled={reverseAuditPage === 0} onClick={() => setReverseAuditPage((current) => Math.max(0, current - 1))}>Poprzednia</button><span>Strona {reverseAuditPage + 1} z {reverseAuditPageCount}</span><button type="button" disabled={reverseAuditPage + 1 >= reverseAuditPageCount} onClick={() => setReverseAuditPage((current) => Math.min(reverseAuditPageCount - 1, current + 1))}>Następna</button></div>}</div>}</details>}</> : <p className={styles.muted}>{displayRun.status === "failed" ? `Analiza zakończyła się błędem: ${displayRun.errorCode ?? "błąd przetwarzania"}.` : "Analiza jest w toku lub ładuje szczegóły. Stan odświeża się automatycznie."}</p>}</section>}
       {resultView && !displayRun && <section className={`lead-panel ${styles.panel}`} aria-live="polite"><h2>Otwieram wynik analizy</h2>{detailLoadError ? <p className={styles.error} role="alert">Nie udało się otworzyć wyniku: {detailLoadError}</p> : <p className={styles.muted}>Pobieram zapisany wynik…</p>}<button type="button" className="lead-secondary" onClick={() => changeView("history")}>Wróć do historii</button></section>}
     </>}
 

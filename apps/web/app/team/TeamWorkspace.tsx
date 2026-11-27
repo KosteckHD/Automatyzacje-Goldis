@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { performPrivilegedMutation } from "../lib/privileged-action";
 import { polishCount } from "../lib/ui-labels";
 import LeadSidebar from "../leads/LeadSidebar";
+import GoldToolbar from "../gold-toolbar";
 import "../leads/leads.css";
 import "../leads/platform-pages.css";
 import "./team.css";
@@ -122,7 +123,7 @@ export default function TeamWorkspace() {
   return <div className={`lead-app-shell${sidebarExpanded ? "" : " is-collapsed"}`}>
     <LeadSidebar role={(me?.role as "admin" | "manager" | "operator" | "reviewer" | "auditor") ?? null} pathname={pathname} onExpandedChange={setSidebarExpanded} />
     <main className="lead-main">
-      <header className="lead-topbar"><div><span className="lead-overline">GOLDIS <i>/</i> ORGANIZACJA</span><span className="lead-topbar-name">Pracownicy</span></div><a href="/account">Moje konto</a></header>
+      <GoldToolbar role={me?.role} />
       <div className="lead-content platform-content team-page">
         <div className="lead-page-heading"><div><h1>Pracownicy</h1><p>Twórz konta pracowników i zarządzaj ich dostępem do uruchamiania automatyzacji.</p></div><a className="lead-secondary" href="/access">Otwórz dostęp do narzędzi</a></div>
         {error && <p className="lead-feedback" role="alert">{error}</p>}{notice && <p className="team-notice" role="status">{notice}</p>}

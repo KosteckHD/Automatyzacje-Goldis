@@ -55,6 +55,21 @@ Nie zatrzymuj PostgreSQL ani Redis jako pierwszej reakcji, jeśli ich logi wskaz
 
 Zbieraj identyfikatory, czas i bezpieczne kody błędów. Nie włączaj request body, haseł, connection strings, PESEL-u, danych kontaktowych, OTP, cookies ani zrzutów ekranów portali do zwykłych logów.
 
+### Zajęty profil workera OC
+
+Kod `WORKER_PROFILE_ALREADY_IN_USE` oznacza, że plik `.goldis-worker.lock` już istnieje. Może należeć do działającej instancji albo pozostać po awarii. Identyfikator procesu w pliku dotyczy przestrzeni procesów jego właściciela i sam nie potwierdza, że profil jest wolny, zwłaszcza po restarcie kontenera.
+
+1. Wstrzymaj przyjmowanie nowych zadań OC i sprawdź stan kolejki, dzierżaw oraz interwencji w panelu. Zachowaj historię zadań.
+2. Ustal dokładny wolumen lub katalog profilu używany przez workera. Sprawdź wszystkie kontenery i procesy, które mogą go używać, także inne instalacje i procesy Chromium. Zatrzymaj właściwy worker i potwierdź zakończenie wszystkich właścicieli profilu. Jeśli nie można tego ustalić, pozostaw blokadę i wyjaśnij konflikt.
+3. Gdy profil jest wolny, zachowaj identyfikator sesji i czas z pliku blokady w dokumentacji incydentu. Usuń wyłącznie `.goldis-worker.lock` z właściwego profilu. Pozostaw pozostałą zawartość profilu, staging, kolejkę i dane zadań.
+4. Uruchom jedną instancję workera. Sprawdź log startu, brak ponownych restartów i `/api/health/automation`. W panelu sprawdź zadania oczekujące na interwencję i wznowienie. Nie ponawiaj niepotwierdzonych działań w portalu bez sprawdzenia ich stanu.
+
+#### Incydent lokalny — 2026-11-26
+
+Worker `goldis-local-worker-1` wpadał w pętlę restartów (`WORKER_PROFILE_ALREADY_IN_USE`). Przed usunięciem blokady potwierdzono, że tylko ten kontener korzystał z wolumenu `goldis-local_worker_profile`, nie było aktywnych dzierżaw ani niezużytych dispatchy, a kontener został zatrzymany. Zachowane dane blokady: sesja `bdeabb5f-7275-4e6e-9965-ba09590be084`, `startedAt` `2026-11-23T11:59:59.666Z`, PID `7`. Usunięto wyłącznie `.goldis-worker.lock`, uruchomiono jednego workera i potwierdzono `/api/health/automation = ready`, `worker = online`, `portalMode = live`, `portalConfig = valid`.
+
+Podczas kontroli pozostało 5 otwartych interwencji `portal_error`; nie wznowiono ich automatycznie.
+
 ## Ograniczenia odbioru
 
 Runner, progi health i runbook są przygotowane lokalnie. Nie podłączono zewnętrznego monitoringu/alarmów, nie ustalono dyżuru ani celu kopii. Testy awarii DB/Redis/parsera, restartu VPS i limitów dysku wymagają izolowanego Docker Engine i nie są zaliczone przez samą dokumentację.

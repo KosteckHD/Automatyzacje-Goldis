@@ -120,8 +120,11 @@ async function main() {
     assert.deepEqual(requests[1].body, { decision: "approved", expectedRowVersion: 5, reasonCode: "REGISTRY_MATCH_VERIFIED" });
     assert.equal(requests[0].csrf, csrfToken);
 
-    await page.getByRole("tab", { name: "Konflikty danych firm" }).click();
+    await page.getByRole("tab", { name: "Korekty REGON" }).focus();
+    await page.keyboard.press("ArrowRight");
     assert.equal(await page.getByRole("tab", { name: "Konflikty danych firm" }).getAttribute("aria-selected"), "true");
+    assert.equal(await page.getByRole("tab", { name: "Konflikty danych firm" }).getAttribute("tabindex"), "0");
+    assert.equal(await page.locator("#review-queue-panel").getAttribute("aria-labelledby"), "review-tab-conflicts");
     await page.getByRole("button", { name: "Rozpatrz konflikt" }).click();
     await page.getByLabel("Encja do połączenia").selectOption(candidateId);
     await page.getByRole("button", { name: "Połącz z wybraną encją" }).click();

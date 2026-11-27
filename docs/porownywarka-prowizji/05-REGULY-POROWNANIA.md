@@ -51,6 +51,12 @@ Stawkę wybiera OFWCA danego wiersza rozliczenia. Aliasy nazw/ID pochodzą z wer
 
 W pierwszym wydaniu nie rozstrzygamy nowych pakietów i kodów poza v7. Każda nowa interpretacja jest nową wersją reguł z osobnymi testami.
 
+### Próbne reguły PZU dla sprawdzonego zbioru
+
+Na prośbę użytkownika w silniku `commission-engine-v7.2-pzu-trial` zastosowano próbne stawki do wierszy ASF Macieja dotyczących polis PZU wystawionych według CRM od 1 czerwca do 30 września 2026: OC 10%, a przy jawnym oznaczeniu pakietu 15%; AC 15%; wskazane pozycje PZU Dom i PZU Doradca/Firma 25%. Reguła pakietu dotyczy oznaczenia na danym wierszu, nie samej obecności innego ryzyka przy polisie. Pozostałe pozycje oraz inne osoby i daty nadal korzystają z przypiętego słownika. Zwroty, korekty, zerowe lub nieustalone inkaso i niepewne dopasowania nie są rozstrzygane przez tę regułę.
+
+To próba oparta na zaobserwowanych raportach, zatwierdzona przez użytkownika do weryfikacji, a nie dowód historycznych warunków umowy. Wynik zachowuje osobny identyfikator i opis źródła tej reguły; opublikowane wcześniejsze wyniki nie ulegają zmianie. Przed rozszerzeniem zakresu dat lub osób należy potwierdzić warunki u klientki.
+
 ### P05.5 — obliczenie różnicy
 
 - Wartości w Pythonie są `Decimal` w punktach procentowych.

@@ -40,7 +40,7 @@ function lead(index, assignedToUserId = null) {
     decisionMakers: [], contacts: [], resultStatus: "ready", contactStatus: "not_contacted", contactStatusVersion: 1,
     contactStatusUpdatedAt: null, assignedToUserId, assignedTo: assignedToUserId ? "operator.demo" : null,
     assignedByUserId: assignedToUserId ? managerId : null, assignedAt: assignedToUserId ? "2026-10-11T11:00:00.000Z" : null,
-    runCount: 1, policyCount: 0, runs: [], canEditContactStatus: Boolean(assignedToUserId),
+    runCount: 1, policyCount: 0, runs: [], snapshots: [], assignmentVersion: 1, canReleaseAssignment: false, canEditContactStatus: Boolean(assignedToUserId),
   };
 }
 
@@ -75,15 +75,13 @@ async function main() {
       apiCalls.push({ path: url.pathname, method: request.method(), role });
       if (url.pathname === "/api/auth/me") return json({ role, username: `${role}.demo`, userId: role === "manager" ? managerId : employeeId, tenantId, csrfToken, mustChangePassword: false });
       if (url.pathname === "/api/notifications") return json({ items: [], unreadCount: 0, nextCursor: null });
-      if (url.pathname === "/api/leads/recipients") return role === "manager" || role === "admin"
-        ? json({ items: noRecipients ? [] : [{ userId: employeeId, name: "operator.demo", role: "operator" }, { userId: managerId, name: "manager.demo", role: "manager" }] })
-        : json({ message: "Forbidden" }, 403);
+      if (url.pathname === "/api/leads/recipients") return json({ items: noRecipients ? [] : role === "operator" ? [{ userId: managerId, name: "manager.demo", role: "manager" }] : [{ userId: employeeId, name: "operator.demo", role: "operator" }] });
+      if (url.pathname === `/api/leads/${lead(1).id}/navigation`) return json({ previousLeadId: null, nextLeadId: lead(2).id });
+      if (url.pathname === `/api/leads/${lead(1).id}`) return json({ ...lead(1), sourceRows: [{ rowNumber: 2, companyName: "Firma źródłowa", nip: "1234567890", regon: "123456789" }] });
       if (url.pathname === "/api/leads/allocation-summary") {
         const scope = url.searchParams.get("resultSetId");
         summaryScopes.push(scope);
-        return role === "manager" || role === "admin"
-          ? json({ availableCount: scope === alternateResultSetId ? alternateAvailableCount : availableCount, resultSetId: scope, checkedAt: "2026-10-12T08:00:00.000Z" })
-          : json({ message: "Forbidden" }, 403);
+        return json({ availableCount: scope === alternateResultSetId ? alternateAvailableCount : availableCount, resultSetId: scope, checkedAt: "2026-10-12T08:00:00.000Z" });
       }
       if (url.pathname === "/api/leads" && request.method() === "GET") {
         const items = Array.from({ length: 25 }, (_, index) => lead(index + 1, url.searchParams.get("scope") === "mine" ? employeeId : null));
@@ -115,7 +113,7 @@ async function main() {
     await page.goto(`${base}/results/oc-policy-verification?resultSetId=${resultSetId}`);
     await page.getByRole("heading", { name: "Pula firm" }).waitFor({ state: "visible" });
     await page.getByText("Dostępne do przydziału: 80", { exact: false }).waitFor({ state: "visible" });
-    await page.getByText("25 firm na stronie · 80 w tym widoku", { exact: true }).waitFor({ state: "visible" });
+    await page.getByText("80 w wybranym zakresie", { exact: true }).waitFor({ state: "visible" });
     await page.getByLabel("Odbiorca").selectOption(employeeId);
     await page.getByLabel("Liczba leadów").fill("81");
     assert.equal(await page.getByRole("button", { name: "Sprawdź przydział" }).isDisabled(), true,
@@ -167,24 +165,30 @@ async function main() {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${base}/my-results`);
     await page.getByRole("heading", { name: "Moje firmy" }).waitFor({ state: "visible" });
-    assert.equal(await page.locator(".lead-allocation").count(), 0, "operator never sees the assignment form");
+    assert.equal(await page.locator(".lead-allocation").count(), 1, "operator can transfer leads from their own pool");
     await page.getByRole("button", { name: "Otwórz menu nawigacji" }).click();
     await page.getByRole("dialog", { name: "Nawigacja" }).getByRole("link", { name: "Moje korekty" }).click();
     await page.getByRole("heading", { name: "Moje propozycje korekt" }).waitFor({ state: "visible" });
     assert.equal(await page.locator(".admin-rail").count(), 0, "the review route keeps the shared shell on mobile");
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "mobile review route has no horizontal page overflow");
-    assert.equal(apiCalls.some((call) => call.path === "/api/leads/allocation-summary" && call.method === "GET" && call.role === "operator"), false,
-      "operator never requests manager-only pool availability");
+    assert.equal(apiCalls.some((call) => call.path === "/api/leads/allocation-summary" && call.method === "GET" && call.role === "operator"), true,
+      "operator requests their personal pool availability");
     role = "manager";
     alternateAvailableCount = 0;
     noRecipients = true;
     await page.goto(`${base}/results/oc-policy-verification?resultSetId=${alternateResultSetId}`);
-    await page.getByText("W tym zakresie nie ma teraz wolnych leadów.").waitFor({ state: "visible" });
-    await page.getByText("Brak aktywnych pracowników lub menedżerów do przydziału.").waitFor({ state: "visible" });
+    await page.getByText("W tym zakresie nie ma teraz leadów do przekazania.").waitFor({ state: "visible" });
+    await page.getByText("Brak innych aktywnych osób z dostępem do wyników OC.").waitFor({ state: "visible" });
     assert.equal(await page.getByRole("button", { name: "Sprawdź przydział" }).isDisabled(), true,
       "empty pool and absent recipients block the review step");
     assert.equal(allocationRequests.length, 3, "empty state never mutates the allocation pool");
-    assert.ok(summaryScopes.every((scope) => scope === resultSetId || scope === alternateResultSetId), "each availability read stays within the selected result set");
+    assert.ok(summaryScopes.every((scope) => scope === null || scope === resultSetId || scope === alternateResultSetId), "availability reads use the selected result set or the complete personal pool");
+    await page.goto(`${base}/leads/${lead(1).id}`);
+    await page.getByRole("heading", { name: "Firma testowa 1" }).waitFor();
+    for (const selector of [".lead-queue-navigation", ".lead-status-readonly", ".lead-source-list article"]) {
+      assert.equal(await page.locator(selector).evaluate((element) => getComputedStyle(element).backgroundColor), "rgb(247, 246, 242)", `${selector} has a light background`);
+    }
+    assert.equal(await page.locator(".lead-source-list strong").evaluate((element) => getComputedStyle(element).color), "rgb(37, 35, 30)");
     assert.deepEqual(pageErrors, [], "no browser runtime errors");
     console.log("lead-ui-smoke: passed scoped availability, preview without mutation, uncertain-response replay, role navigation and mobile layout; API fixtures are synthetic");
   } finally {

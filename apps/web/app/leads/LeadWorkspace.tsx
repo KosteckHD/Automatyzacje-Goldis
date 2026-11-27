@@ -4,6 +4,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import LeadAllocationPanel from "./LeadAllocationPanel";
 import LeadSidebar from "./LeadSidebar";
+import GoldToolbar from "../gold-toolbar";
 import { buildLeadExportHref, buildLeadListHref, parseLeadViewQuery, sanitizeLeadReturnTo, serializeLeadViewQuery, type ContactStatus, type LeadViewQuery } from "./lead-query";
 import { readLeadViewMemory, writeLeadViewMemory } from "./lead-view-memory";
 import { sanitizeAppReturnTo } from "../lib/return-to";
@@ -24,6 +25,17 @@ type Lead = {
   runCount: number; policyCount: number; runs: string[]; snapshots: { runId: string; referenceDate: string; policyCount: number }[];
   canEditContactStatus: boolean; sourceRows?: SourceRow[];
 };
+type Vehicle = {
+  sourceOrdinal: number;
+  registration: string | null;
+  group: string | null;
+  make: string | null;
+  model: string | null;
+  insurer: string | null;
+  coverageFrom: string | null;
+  coverageTo: string | null;
+};
+type VehicleLoad = { status: "loading" | "ready" | "error"; items: Vehicle[]; message?: string };
 type Recipient = { userId: string; name: string; role: string };
 type Summary = { scopeTotal: number; matchingTotal: number; byContactStatus: Record<ContactStatus, number>; checkedAt: string };
 type ListData = { key: string; items: Lead[]; nextCursor: string | null; previousCursor: string | null; summary: Summary };
@@ -32,6 +44,7 @@ type ApiError = Error & { status?: number; code?: string };
 
 const statusLabels: Record<ContactStatus, string> = {
   not_contacted: "Nie kontaktowano",
+  contacted: "Skontaktowano się",
   offer_accepted: "Klient zgadza się na ofertę",
   not_interested: "Klient nie jest zainteresowany",
 };
@@ -100,6 +113,7 @@ export default function LeadWorkspace({ mode, leadId }: Props) {
   const [sidebarExpanded, setSidebarExpanded] = useState(true);
   const [itemsData, setItemsData] = useState<ListData | null>(null);
   const [lead, setLead] = useState<Lead | null>(null);
+  const [vehicleLoads, setVehicleLoads] = useState<Record<string, VehicleLoad>>({});
   const [recipients, setRecipients] = useState<Recipient[]>([]);
   const [actorKey, setActorKey] = useState("");
   const [canDownloadResults, setCanDownloadResults] = useState(false);
@@ -115,7 +129,8 @@ export default function LeadWorkspace({ mode, leadId }: Props) {
   const [queue, setQueue] = useState<{ previousLeadId: string | null; nextLeadId: string | null } | null>(null);
   const [releaseConfirmation, setReleaseConfirmation] = useState(false);
   const restoredKey = useRef("");
-  const canAssign = role === "manager" || role === "admin";
+  const vehicleRequests = useRef(new Set<string>());
+  const canAssign = role !== null && role !== "auditor";
   const listData = itemsData?.key === listUrl ? itemsData : null;
   const items = listData?.items ?? [];
   const markUnauthorized = useCallback(() => setAuthenticated(false), []);
@@ -133,7 +148,7 @@ export default function LeadWorkspace({ mode, leadId }: Props) {
       if (session.tenantId && session.userId) setActorKey(session.tenantId + ":" + session.userId);
       const access = session.tools?.find((tool) => tool.toolId === "oc-policy-verification");
       setCanDownloadResults(access?.canDownloadResults === true); setCanExecute(access?.canExecute === true);
-      if ((mode === "detail" || mode === "pool") && (session.role === "manager" || session.role === "admin")) {
+      if (mode !== "detail" && session.role && session.role !== "auditor") {
         const response = await fetch("/api/leads/recipients", { credentials: "same-origin", cache: "no-store" });
         if (response.ok && active) { const payload = await response.json() as { items?: Recipient[] }; setRecipients(Array.isArray(payload.items) ? payload.items : []); }
       }
@@ -154,6 +169,7 @@ export default function LeadWorkspace({ mode, leadId }: Props) {
     if (viewQuery.contactStatus) params.set("contactStatus", viewQuery.contactStatus);
     if (viewQuery.resultSetId) params.set("resultSetId", viewQuery.resultSetId);
     if (viewQuery.cursor) params.set("cursor", viewQuery.cursor);
+    else params.set("page", String(viewQuery.page ?? 1));
     if (viewQuery.direction === "previous") params.set("direction", "previous");
     fetch("/api/leads?" + params.toString(), { credentials: "same-origin", cache: "no-store", signal: controller.signal }).then(async (response) => {
       if (response.status === 401) { if (active) setAuthenticated(false); return null; }
@@ -167,7 +183,7 @@ export default function LeadWorkspace({ mode, leadId }: Props) {
     }).catch((cause) => { if (active && !controller.signal.aborted) setError(cause instanceof Error ? cause.message : "Nie udało się pobrać firm."); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; controller.abort(); };
-  }, [authenticated, role, mode, parsedView.error, viewQuery, listUrl, refreshVersion]);
+  }, [authenticated, role, mode, parsedView.error, viewQuery, listUrl, refreshVersion, router, pathname]);
 
   const loadLead = useCallback(async () => {
     if (!leadId) return;
@@ -181,6 +197,24 @@ export default function LeadWorkspace({ mode, leadId }: Props) {
     finally { setLoading(false); }
   }, [leadId]);
   useEffect(() => { if (authenticated && mode === "detail") void loadLead(); }, [authenticated, mode, loadLead]);
+
+  async function loadVehicleDetails(runId: string, retry = false) {
+    const existing = vehicleLoads[runId];
+    if ((!retry && existing?.status === "ready") || vehicleRequests.current.has(runId)) return;
+    vehicleRequests.current.add(runId);
+    setVehicleLoads((current) => ({ ...current, [runId]: { status: "loading", items: [] } }));
+    try {
+      const response = await fetch("/api/leads/" + encodeURIComponent(lead?.id ?? "") + "/snapshots/" + encodeURIComponent(runId) + "/vehicles", { credentials: "same-origin", cache: "no-store" });
+      if (response.status === 401) { setAuthenticated(false); return; }
+      if (!response.ok) throw await readApiError(response);
+      const payload = await response.json() as { items?: Vehicle[] };
+      setVehicleLoads((current) => ({ ...current, [runId]: { status: "ready", items: Array.isArray(payload.items) ? payload.items : [] } }));
+    } catch (cause) {
+      setVehicleLoads((current) => ({ ...current, [runId]: { status: "error", items: [], message: cause instanceof Error ? cause.message : "Nie udało się pobrać pojazdów." } }));
+    } finally {
+      vehicleRequests.current.delete(runId);
+    }
+  }
 
   useEffect(() => {
     if (!authenticated || mode !== "detail" || !leadId) return;
@@ -208,7 +242,7 @@ export default function LeadWorkspace({ mode, leadId }: Props) {
   }, [listData, actorKey, listUrl, items]);
 
   function navigateWithQuery(next: LeadViewQuery, replace = false) {
-    const reset = { ...next, cursor: null, direction: "next" as const };
+    const reset = { ...next, cursor: null, page: undefined, direction: "next" as const };
     const href = buildLeadListHref(pathname, reset);
     if (replace) router.replace(href, { scroll: false }); else router.push(href, { scroll: false });
   }
@@ -295,20 +329,24 @@ export default function LeadWorkspace({ mode, leadId }: Props) {
   if (authenticated === null) return <main className="lead-loading" role="status">Sprawdzam sesję…</main>;
 
   const pageTitle = mode === "detail" ? lead?.company ?? "Szczegóły firmy" : isMine ? "Moje firmy" : "Pula firm";
+  const currentPage = viewQuery.cursor ? null : viewQuery.page ?? 1;
+  const pageCount = Math.ceil((listData?.summary.matchingTotal ?? 0) / 25);
+  const visiblePages = currentPage === null ? [] : Array.from(new Set([1, pageCount, currentPage - 1, currentPage, currentPage + 1])).filter((page) => page >= 1 && page <= pageCount).sort((a, b) => a - b);
+  const openPage = (page: number) => router.push(buildLeadListHref(pathname, { ...viewQuery, cursor: null, direction: "next", page }), { scroll: false });
   const emptyState = listData?.summary.scopeTotal === 0
     ? isMine
-      ? <div className="lead-empty"><h2>Nie masz jeszcze przydzielonych firm</h2><p>Gdy menedżer przydzieli Ci firmy, pojawią się tutaj.</p>{canAssign && <Link className="lead-inline-link" href="/results/oc-policy-verification">Otwórz pulę firm →</Link>}</div>
+      ? <div className="lead-empty"><h2>Nie masz jeszcze przydzielonych firm</h2><p>Firmy z uruchomionych przez Ciebie automatyzacji oraz przekazane Ci przez inne osoby pojawią się tutaj.</p>{canAssign && <Link className="lead-inline-link" href="/results/oc-policy-verification">Otwórz pulę firm →</Link>}</div>
       : <div className="lead-empty"><h2>W puli nie ma jeszcze gotowych firm</h2><p>Firmy pojawią się po zakończeniu sprawdzania OC.</p>{canExecute && <Link className="lead-inline-link" href="/tools/oc-policy-verification">Rozpocznij sprawdzanie OC →</Link>}</div>
     : listData && listData.summary.matchingTotal === 0
       ? <div className="lead-empty"><h2>Brak firm pasujących do filtrów</h2><p>Zmień status lub frazę wyszukiwania.</p><button className="lead-inline-link" type="button" onClick={() => navigateWithQuery({ ...viewQuery, search: "", contactStatus: "" })}>Wyczyść filtry</button></div>
       : listData && listData.summary.matchingTotal > 0
-        ? <div className="lead-empty"><h2>Lista zmieniła się od ostatniego odczytu</h2><p>Ten kursor nie wskazuje już firm. Zachowaj filtry i zacznij od pierwszej strony.</p><button className="lead-inline-link" type="button" onClick={() => navigateWithQuery(viewQuery, true)}>Przejdź do początku tego widoku</button></div>
+        ? <div className="lead-empty"><h2>Brak firm na tej stronie</h2><p>Lista mogła się zmienić. Odśwież ją lub wróć do dostępnych wyników.</p><button className="lead-inline-link" type="button" onClick={() => setRefreshVersion((value) => value + 1)}>Odśwież listę</button>{currentPage !== null && currentPage > 1 && <button className="lead-inline-link" type="button" onClick={() => openPage(Math.max(1, Math.min(currentPage - 1, pageCount)))}>Wróć do wyników</button>}{viewQuery.cursor && <button className="lead-inline-link" type="button" onClick={() => openPage(1)}>Przejdź do pierwszej strony</button>}</div>
         : null;
 
   return <div className={"lead-app-shell" + (sidebarExpanded ? "" : " is-collapsed")}>
     <LeadSidebar role={role} pathname={pathname} onExpandedChange={setSidebarExpanded} />
     <main className="lead-main">
-      <header className="lead-topbar"><div><span className="lead-overline">GOLDIS <i>/</i> PRACA</span><span className="lead-topbar-name">Przestrzeń operacyjna</span></div><div className="lead-topbar-actions"><Link href="/account">Moje konto</Link><span className="lead-avatar">{role === "admin" ? "A" : role === "manager" ? "M" : "P"}</span></div></header>
+      <GoldToolbar role={role} />
       <div className="lead-content">
         {mode === "detail" ? <>
           <Link className="lead-back-link" href={returnTo}>← Wróć do {detailFromMine ? "moich firm" : "puli firm"}</Link>
@@ -336,19 +374,37 @@ export default function LeadWorkspace({ mode, leadId }: Props) {
                 {lead.sourceRows?.length ? <div className="lead-source-list">{lead.sourceRows.map((source) => <article key={source.rowNumber}><span className="lead-row-number">Wiersz {source.rowNumber}</span><strong>{source.companyName}</strong><p>{source.decisionMakerName || "Brak osoby decyzyjnej"} · NIP {source.nip || "—"} · REGON {source.regon || "—"}</p><small>{source.mobile && "Komórka " + source.mobile}{source.mobile && source.phone && " · "}{source.phone && "Telefon " + source.phone}{(source.mobile || source.phone) && source.email && " · "}{source.email}</small></article>)}</div> : <p className="lead-muted">Brak szczegółowych wierszy źródłowych dla tego wyniku.</p>}
               </article>}
             </section>
+            <section className="lead-panel lead-vehicles-panel" aria-labelledby="lead-vehicles-heading">
+              <div className="lead-section-heading"><div><h2 id="lead-vehicles-heading">Pojazdy w wynikach tego importu</h2><p>Każda pozycja pozostaje przypisana do firmy i zadania, w którym została odczytana.</p></div></div>
+              {lead.snapshots.length ? <div className="lead-vehicle-runs">{lead.snapshots.map((snapshot) => {
+                const loaded = vehicleLoads[snapshot.runId];
+                return <details className="lead-vehicle-run" key={snapshot.runId} onToggle={(event) => { if (event.currentTarget.open) void loadVehicleDetails(snapshot.runId); }}>
+                  <summary><span>Wynik z {snapshot.referenceDate}</span><span>{snapshot.policyCount} pozycji OC</span></summary>
+                  {loaded?.status === "loading" && <p className="lead-vehicle-feedback" role="status">Wczytuję zapisane pojazdy…</p>}
+                  {loaded?.status === "error" && <p className="lead-vehicle-feedback" role="alert">{loaded.message} <button className="lead-inline-link" type="button" onClick={() => void loadVehicleDetails(snapshot.runId, true)}>Spróbuj ponownie</button></p>}
+                  {loaded?.status === "ready" && (loaded.items.length ? <div className="lead-vehicle-list" role="list" aria-label={"Pojazdy z wyniku " + snapshot.referenceDate}>{loaded.items.map((vehicle) => <article className="lead-vehicle-item" key={vehicle.sourceOrdinal} role="listitem">
+                    <div><span>Nr rejestracyjny</span><strong>{vehicle.registration || "Brak w danych"}</strong></div>
+                    <div><span>Marka i model</span><strong>{[vehicle.make, vehicle.model].filter(Boolean).join(" ") || "Brak w danych"}</strong></div>
+                    <div><span>Grupa pojazdu</span><strong>{vehicle.group || "—"}</strong></div>
+                    <div><span>Ubezpieczyciel</span><strong>{vehicle.insurer || "—"}</strong></div>
+                    <div><span>Okres ochrony</span><strong>{[vehicle.coverageFrom, vehicle.coverageTo].filter(Boolean).join(" – ") || "—"}</strong></div>
+                  </article>)}</div> : <p className="lead-vehicle-feedback">Ten wynik nie zawiera zapisanych pozycji pojazdów.</p>)}
+                </details>;
+              })}</div> : <p className="lead-vehicle-feedback">Nie znaleziono zapisanych wyników pojazdów dla tej firmy.</p>}
+            </section>
             {canAssign && detailFromMine && lead.canReleaseAssignment && <section className="lead-release-action" aria-label="Zarządzanie przydziałem">
-              {releaseConfirmation ? <div className="lead-release-confirm" role="group" aria-label="Potwierdź zwolnienie przydziału"><p>Firma wróci do wspólnej puli. Po zwolnieniu przydziału nie możesz odzyskać go samodzielnie.</p><button className="lead-secondary" type="button" onClick={() => setReleaseConfirmation(false)}>Zachowaj przydział</button><button className="lead-danger-button" type="button" disabled={busyLeadId === lead.id} onClick={() => void releaseAssignment()}>{busyLeadId === lead.id ? "Zwalniam…" : "Potwierdź zwolnienie"}</button></div>
-                : <button className="lead-secondary" type="button" onClick={() => setReleaseConfirmation(true)}>Zwolnij mój przydział</button>}
+              {releaseConfirmation ? <div className="lead-release-confirm" role="group" aria-label="Potwierdź zwrot przydziału"><p>Firma wróci do osoby, która przekazała Ci ją ostatnio.</p><button className="lead-secondary" type="button" onClick={() => setReleaseConfirmation(false)}>Zachowaj przydział</button><button className="lead-danger-button" type="button" disabled={busyLeadId === lead.id} onClick={() => void releaseAssignment()}>{busyLeadId === lead.id ? "Zwracam…" : "Potwierdź zwrot"}</button></div>
+                : <button className="lead-secondary" type="button" onClick={() => setReleaseConfirmation(true)}>Zwróć firmę</button>}
             </section>}
           </> : <div className="lead-empty"><h1>Nie udało się otworzyć firmy</h1><p>{error || "Firma może być już niedostępna w Twoim zakresie."}</p><Link className="lead-secondary" href={returnTo}>Wróć do listy firm</Link></div>}
           {error && lead && <p className="lead-feedback" role="alert">{error}</p>}{notice && <p className="lead-notice" role="status">{notice}</p>}
         </> : <>
-          <div className="lead-page-heading"><div><h1>{pageTitle}</h1><p>{isMine ? "Firmy przydzielone Tobie. Po rozmowie zapisz decyzję i przejdź dalej." : "Gotowe wyniki OC, które możesz przeglądać lub przydzielać zespołowi."}</p></div>
+          <div className="lead-page-heading"><div><h1>{pageTitle}</h1><p>{isMine ? "Firmy przydzielone Tobie. Po rozmowie zapisz decyzję i przejdź dalej." : "Gotowe wyniki OC. Możesz przekazywać firmy ze swojej puli innym osobom."}</p></div>
             <div className="lead-read-state" role="status" aria-live="polite">{loading && listData ? "Odświeżam…" : listData ? "Odczytano: " + dateLabel(listData.summary.checkedAt) : ""}</div></div>
-          {listData && <section className="lead-metrics" aria-label="Podsumowanie firm w tym widoku"><article><span>Firmy w tym widoku</span><strong>{listData.summary.matchingTotal}</strong><small>{listData.summary.scopeTotal} w wybranym zakresie</small></article><article><span>Do kontaktu w tym widoku</span><strong>{listData.summary.byContactStatus.not_contacted}</strong><small>Nie kontaktowano</small></article><article><span>Zainteresowane w tym widoku</span><strong>{listData.summary.byContactStatus.offer_accepted}</strong><small>Zaakceptowano ofertę</small></article></section>}
-          {canAssign && !isMine && <LeadAllocationPanel key={actorKey + ":" + (viewQuery.resultSetId ?? "pool")} recipients={recipients} csrfToken={csrfToken} actorKey={actorKey} resultSetId={viewQuery.resultSetId} onUnauthorized={markUnauthorized} onAllocated={() => setRefreshVersion((value) => value + 1)} />}
+          {listData && <section className="lead-metrics" aria-label="Podsumowanie firm w tym widoku"><article><span>Firmy w tym widoku</span><strong>{listData.summary.matchingTotal}</strong><small>{listData.summary.scopeTotal} w wybranym zakresie</small></article><article><span>Do kontaktu</span><strong>{listData.summary.byContactStatus.not_contacted}</strong><small>Nie kontaktowano</small></article><article><span>Po kontakcie</span><strong>{listData.summary.byContactStatus.contacted}</strong><small>Oczekują na decyzję</small></article><article><span>Zainteresowane</span><strong>{listData.summary.byContactStatus.offer_accepted}</strong><small>Zaakceptowano ofertę</small></article></section>}
+          {canAssign && <LeadAllocationPanel key={actorKey + ":" + (viewQuery.resultSetId ?? "pool")} recipients={recipients} csrfToken={csrfToken} actorKey={actorKey} resultSetId={viewQuery.resultSetId} onUnauthorized={markUnauthorized} onAllocated={() => setRefreshVersion((value) => value + 1)} />}
           <section className="lead-panel lead-table-panel" aria-busy={loading}>
-            <div className="lead-section-heading"><div><h2>{isMine ? "Firmy przydzielone do mnie" : "Firmy z puli OC"}</h2><p>Excel obejmie wszystkie firmy pasujące do aktywnych filtrów.</p></div>
+            <div className="lead-section-heading"><div><h2>{isMine ? "Firmy przydzielone do mnie" : "Wyniki firm OC"}</h2><p>Excel obejmie wszystkie firmy pasujące do aktywnych filtrów.</p></div>
               <div className="lead-table-actions">{canDownloadResults ? <button className="lead-secondary" type="button" disabled={exportBusy} onClick={() => void exportCurrentView()}>{exportBusy ? "Przygotowuję Excel…" : isMine ? "Eksportuj moje firmy" : "Eksportuj firmy z tego widoku"}</button> : <span className="lead-muted">Nie masz prawa pobierania wyników OC.</span>}
                 <button className="lead-icon-button" type="button" aria-label="Odśwież listę firm" disabled={loading} onClick={() => setRefreshVersion((value) => value + 1)}>↻</button>
               </div></div>
@@ -359,6 +415,7 @@ export default function LeadWorkspace({ mode, leadId }: Props) {
               <button className="lead-secondary" type="submit">Szukaj</button>
             </form>
             {error && <div className="lead-feedback" role="alert"><span>{error}</span>{!loading && <button type="button" className="lead-inline-link" onClick={() => setRefreshVersion((value) => value + 1)}>Spróbuj ponownie</button>}</div>}
+            {notice && <p className="lead-notice" role="status">{notice}</p>}
             {loading && !listData ? <div className="lead-loading" role="status">Pobieram firmy…</div> : items.length ? <>
               <p className="lead-result-count" aria-live="polite">Pokazano {items.length} z {listData?.summary.matchingTotal ?? items.length} firm pasujących do filtrów.</p>
               <div className="lead-table-scroll" role="region" aria-label="Tabela firm" tabIndex={0}><table className="lead-table"><thead><tr><th>Firma</th><th>Kontakt</th>{!isMine && <th>Przydział</th>}<th>Status kontaktu</th><th>Wynik OC</th><th aria-label="Szczegóły" /></tr></thead><tbody>
@@ -371,10 +428,13 @@ export default function LeadWorkspace({ mode, leadId }: Props) {
             </> : loading ? <div className="lead-loading" role="status">Odświeżam listę firm…</div> : emptyState ?? (error
               ? null
               : <div className="lead-loading" role="status">Ładuję podsumowanie widoku…</div>)}
-            {!error && listData && (listData.previousCursor || listData.nextCursor) && <nav className="lead-pagination" aria-label="Strony listy firm">
-              {listData.previousCursor ? <button className="lead-secondary" type="button" disabled={loading} onClick={() => router.push(buildLeadListHref(pathname, { ...viewQuery, cursor: listData.previousCursor, direction: "previous" }), { scroll: false })}>Poprzednia</button> : <span />}
-              <span>25 firm na stronie · {listData.summary.matchingTotal} w tym widoku</span>
-              {listData.nextCursor ? <button className="lead-secondary" type="button" disabled={loading} onClick={() => router.push(buildLeadListHref(pathname, { ...viewQuery, cursor: listData.nextCursor, direction: "next" }), { scroll: false })}>Następna</button> : <span />}
+            {!error && listData && pageCount > 1 && <nav className="lead-pagination" aria-label="Strony listy firm">
+              <span className="lead-pagination-info">{currentPage === null ? "Lista firm" : `Strona ${currentPage} z ${pageCount}`} · {listData.summary.matchingTotal} firm</span>
+              <div className="lead-pagination-controls">
+                <button className="lead-page-button" type="button" disabled={loading || (currentPage !== null ? currentPage <= 1 : !listData.previousCursor)} onClick={() => currentPage !== null ? openPage(currentPage - 1) : router.push(buildLeadListHref(pathname, { ...viewQuery, cursor: listData.previousCursor, direction: "previous" }), { scroll: false })}>Poprzednia</button>
+                {visiblePages.map((page, index) => <span className="lead-page-group" key={page}>{index > 0 && page - visiblePages[index - 1] > 1 && <span className="lead-page-ellipsis" aria-hidden="true">…</span>}<button className="lead-page-button lead-page-number" type="button" aria-label={`Strona ${page}`} aria-current={page === currentPage ? "page" : undefined} disabled={loading} onClick={() => openPage(page)}>{page}</button></span>)}
+                <button className="lead-page-button" type="button" disabled={loading || (currentPage !== null ? currentPage >= pageCount : !listData.nextCursor)} onClick={() => currentPage !== null ? openPage(currentPage + 1) : router.push(buildLeadListHref(pathname, { ...viewQuery, cursor: listData.nextCursor, direction: "next" }), { scroll: false })}>Następna</button>
+              </div>
             </nav>}
           </section>
         </>}

@@ -1,9 +1,11 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const os = require("node:os");
 const { spawn } = require("node:child_process");
 const { createServer } = require("node:net");
 const { resolve } = require("node:path");
 const { chromium } = require("playwright");
+const { assertTextContrast } = require("./ui-contrast.cjs");
 
 const batchId = "33333333-3333-4333-8333-333333333333";
 const otherBatchId = "44444444-4444-4444-8444-444444444444";
@@ -12,6 +14,8 @@ const submissionId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const mismatchedSubmissionId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const mismatchedResultSetId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
 const mismatchedRunId = "99999999-9999-4999-8999-999999999999";
+const uncertainRunId = "77777777-7777-4777-8777-777777777777";
+const uncertainInterventionId = "66666666-6666-4666-8666-666666666666";
 const csrfToken = "synthetic-csrf-token-for-oc-workspace-ui-smoke-123456";
 const probe = createServer();
 
@@ -48,7 +52,9 @@ async function waitForServer(url, child) {
 async function main() {
   const listenPort = await port();
   const base = `http://127.0.0.1:${listenPort}`;
-  const evidenceDir = resolve(__dirname, "../../..", "output", "acceptance", "oc-8-screens-2026-10-21");
+  const evidenceDir = process.env.GOLDIS_OC_EVIDENCE_DIR
+    ? resolve(process.env.GOLDIS_OC_EVIDENCE_DIR)
+    : fs.mkdtempSync(resolve(os.tmpdir(), "goldis-oc-ui-"));
   fs.mkdirSync(evidenceDir, { recursive: true });
   const server = spawn(process.execPath, [require.resolve("next/dist/bin/next"), "start", "-p", String(listenPort)], {
     cwd: resolve(__dirname, ".."), stdio: ["ignore", "ignore", "ignore"],
@@ -70,6 +76,13 @@ async function main() {
     let mismatchedSubmissionItemsRequests = 0;
     let mismatchedResultRowsRequests = 0;
     let mismatchedRunBatchRequests = 0;
+    let profileConflict = false;
+    let portalDisabled = false;
+    let workerOffline = false;
+    let uncertainIntervention = false;
+    let allowReview = false;
+    let reviewResponseStatus = 201;
+    let reviewRequests = 0;
     const submissionSnapshot = () => ({ submissionId, importBatchId: batchId, toolId: "oc-policy-verification", referenceDate: "2026-10-06",
       resultSetId: submissionId, status: submissionCancelled ? "cancelled" : submissionStatus, version: submissionVersion,
       counts: { selectedRows: 2, uniqueGroups: 2, items: { review: 0, excluded: 0, waiting: 2, running: 0, waiting_attention: 0, completed: 0, no_matching_policies: 0, failed: 0, cancelled: submissionCancelled ? 2 : 0, blocked: 0 }, groups: { pending: 0, waiting: 2, accepted: 0, blocked: 0, cancelled: submissionCancelled ? 2 : 0, completed: 0, no_matching_policies: 0, failed: 0, waiting_attention: 0, running: 0 } }, createdAt: "2026-10-06T10:00:00.000Z", updatedAt: "2026-10-06T10:00:00.000Z" });
@@ -108,13 +121,21 @@ async function main() {
         body = { role: "manager", username: "synthetic.manager", tenantId: "99999999-9999-4999-8999-999999999999", userId: "88888888-8888-4888-8888-888888888888", csrfToken, mustChangePassword: false,
           tools: [{ toolId: "oc-policy-verification", canDiscover: true, canExecute: true, canViewResults: true, canDownloadResults: true }] };
       } else if (url.pathname === "/api/health/automation") {
-        body = { automationReady: true, servicesReady: true, worker: "ready", portalMode: "live", portalConfig: "ready", message: "Syntetyczne środowisko testowe gotowe." };
+        body = profileConflict
+          ? { automationReady: false, servicesReady: true, worker: "offline", portalMode: "unknown", portalConfig: "unavailable", profileConflict: true, message: "Profil przeglądarki jest zajęty." }
+          : portalDisabled
+            ? { automationReady: false, servicesReady: true, worker: "online", portalMode: "off", portalConfig: "unavailable", profileConflict: false, message: "Portale wyłączone." }
+          : workerOffline
+            ? { automationReady: false, servicesReady: true, worker: "offline", portalMode: "unknown", portalConfig: "unavailable", profileConflict: false, message: "Worker automatyzacji nie odpowiada." }
+          : { automationReady: true, servicesReady: true, worker: "online", portalMode: "live", portalConfig: "valid", message: "Syntetyczne środowisko testowe gotowe." };
       } else if (url.pathname === "/api/health/enrichment") {
         body = { status: "not_ready", available: false, worker: "offline", provider: "disabled", providerName: null, message: "Lookup wyłączony w środowisku testowym." };
       } else if (url.pathname === "/api/interventions/summary") {
         body = { openCount: 0, unreadCount: 0, smsCount: 0 };
       } else if (url.pathname === "/api/interventions") {
-        body = { items: [], nextCursor: null };
+        body = { items: uncertainIntervention ? [{ interventionId: uncertainInterventionId, runId: uncertainRunId, batchId, rowNumber: 2, kind: "portal_error", portal: "compensa", reasonCode: "MANUAL_DATA_REQUIRED", fieldCode: "PORTAL_ACTION_REVIEW", compensaStartUnconfirmed: true, status: "open", revision: 1, createdAt: "2026-10-06T10:00:00.000Z", updatedAt: "2026-10-06T10:00:00.000Z", isUnread: true, canSubmitSms: false, canResumeReview: false }] : [], nextCursor: null };
+      } else if (url.pathname === `/api/interventions/${uncertainInterventionId}/read` && method === "POST") {
+        body = { ok: true };
       } else if (url.pathname === `/api/imports/${batchId}`) {
         body = { id: batchId, totalRows: 4, invalidRows: 1, readyRows: 3, sha256: "a".repeat(64) };
       } else if (url.pathname === `/api/imports/${batchId}/rows`) {
@@ -142,6 +163,13 @@ async function main() {
         body = { id: mismatchedRunId, batchId: otherBatchId, rowNumber: 99, toolId: "oc-policy-verification", status: "completed",
           currentStep: "completed", referenceDate: "2026-10-06", errorCode: null, manualDataVersion: 0,
           createdAt: "2026-10-06T10:00:00.000Z", updatedAt: "2026-10-06T10:00:01.000Z" };
+      } else if (url.pathname === `/api/runs/${uncertainRunId}`) {
+        body = { id: uncertainRunId, batchId, rowNumber: 2, status: "waiting_for_manual_data", currentStep: "compensa_login", referenceDate: "2026-10-06", errorCode: "MANUAL_DATA_REQUIRED", createdAt: "2026-10-06T10:00:00.000Z", incident: { kind: "portal_error", portal: "compensa", reasonCode: "MANUAL_DATA_REQUIRED", fieldCode: "PORTAL_ACTION_REVIEW", compensaStartUnconfirmed: !allowReview, canResumeReview: allowReview } };
+      } else if (url.pathname === `/api/runs/${uncertainRunId}/resume-review` && method === "POST") {
+        reviewRequests += 1;
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, 200));
+        status = reviewResponseStatus;
+        body = status === 409 ? { message: "Stan zadania zmienił się. Odśwież zgłoszenie." } : {};
       } else if (url.pathname === `/api/imports/${batchId}/enrichment`) {
         body = enrichmentReview;
       } else if (url.pathname === `/api/imports/${batchId}/enrichment-jobs`) {
@@ -228,12 +256,21 @@ async function main() {
     await page.goto(`${base}/tools/oc-policy-verification?import=${batchId}&step=validation`);
     const activeHeading = page.locator("#oc-active-step-heading");
     await activeHeading.getByText("Kontrola danych", { exact: true }).waitFor({ state: "visible" });
-    await page.locator(".oc-step-panel-content").getByText("Firma syntetyczna Alfa").waitFor({ state: "visible" });
+    await page.locator(".oc-validation .table-wrap").getByText("Firma syntetyczna Alfa").waitFor({ state: "visible" });
     await page.locator(".oc-launcher-host").waitFor({ state: "attached", timeout: 10_000 });
     await page.getByLabel("Szukaj w danych").fill("Alfa");
     await page.waitForFunction(() => document.querySelectorAll(".oc-validation tbody tr").length === 1);
     await page.getByLabel("Szukaj w danych").fill("");
     await page.waitForFunction(() => document.querySelectorAll(".oc-validation tbody tr").length === 4);
+    const validationSearchDesktopHeight = await page.getByLabel("Szukaj w danych").evaluate((input) => input.getBoundingClientRect().height);
+    await page.setViewportSize({ width: 390, height: 844 });
+    const validationSearchMobileHeight = await page.getByLabel("Szukaj w danych").evaluate((input) => input.getBoundingClientRect().height);
+    assert.equal(await page.locator(".oc-validation .mobile-row-cards").isVisible(), true, "mobile import rows use readable cards");
+    assert.equal(await page.locator(".oc-validation .table-wrap").isVisible(), false, "wide validation table is replaced on mobile");
+    await page.locator(".mobile-validation-card").filter({ hasText: "Firma syntetyczna Alfa" }).getByText("Gotowy", { exact: true }).waitFor({ state: "visible" });
+    await page.screenshot({ path: resolve(evidenceDir, "02-validation-mobile.png"), fullPage: true });
+    console.log(`OC_VALIDATION_SEARCH_SIZE desktop=${validationSearchDesktopHeight}px mobile=${validationSearchMobileHeight}px`);
+    await page.setViewportSize({ width: 1600, height: 1000 });
     const expected = [
       ["upload", "Dodaj bazę transportową"], ["validation", "Kontrola danych"], ["regon", "Uzupełnianie REGON"],
       ["deduplication", "Deduplikacja"], ["selection", "Wybór wierszy"], ["launch", "Podsumowanie i start"],
@@ -269,6 +306,8 @@ async function main() {
     const launcher = page.locator(".oc-operation");
     const companyRows = launcher.locator(".company-selection-row");
     await launcher.locator(".company-selection").waitFor({ state: "visible" });
+    const emptySelectionPreview = launcher.getByRole("button", { name: "Podsumuj wybrane firmy (0)" });
+    assert.equal(await emptySelectionPreview.isDisabled(), true, "puste zaznaczenie nie pozwala przejść do podsumowania");
     const searchStyles = await launcher.locator(".company-selection-search input").evaluate((input) => {
       const style = getComputedStyle(input);
       return { border: style.borderTopColor, background: style.backgroundColor, text: style.color,
@@ -287,22 +326,28 @@ async function main() {
       assert.equal(await page.locator(".oc-step-rail").isVisible(), true, `nawigacja etapów jest widoczna przy ${width}×${height}`);
     }
     await page.setViewportSize({ width: 1280, height: 900 });
-    await companyRows.nth(0).locator('input[type="checkbox"]').check();
+    // Let the initial search debounce settle before changing pages.
+    await page.waitForTimeout(300);
+    await launcher.getByRole("checkbox", { name: "Wybierz firmę Firma syntetyczna 1, wiersz 2", exact: true }).check();
+    await launcher.getByText("1 / 500 wybranych", { exact: true }).waitFor({ state: "visible" });
     await launcher.getByRole("button", { name: "Następna" }).click();
     await launcher.getByText("Firma syntetyczna 51", { exact: true }).waitFor({ state: "visible", timeout: 8_000 }).catch(async () => {
       throw new Error(`COMPANY_PAGE_TWO url=${page.url()} nav=${await launcher.locator(".company-selection-pages").innerText().catch(() => "missing")} list=${(await launcher.locator(".company-selection-list").innerText().catch(() => "missing")).slice(0, 1000)} errors=${JSON.stringify(errors)}`);
     });
-    await companyRows.nth(0).locator('input[type="checkbox"]').check();
+    await launcher.getByRole("checkbox", { name: "Wybierz firmę Firma syntetyczna 51, wiersz 52", exact: true }).check();
+    await launcher.getByText("2 / 500 wybranych", { exact: true }).waitFor({ state: "visible" });
     await launcher.getByLabel(/Szukaj po nazwie/).fill("Firma syntetyczna 61");
     await launcher.getByText("Firma syntetyczna 61", { exact: true }).waitFor({ state: "visible" });
     await launcher.getByText("1 firm pasuje do wyszukiwania", { exact: true }).waitFor({ state: "visible" });
-    await companyRows.nth(0).locator('input[type="checkbox"]').check();
+    await launcher.getByRole("checkbox", { name: "Wybierz firmę Firma syntetyczna 61, wiersz 62", exact: true }).check();
+    await launcher.getByText("3 / 500 wybranych", { exact: true }).waitFor({ state: "visible" });
     assert.equal(await launcher.getByText("3 / 500 wybranych", { exact: true }).count(), 1,
       `wybór zachowuje się między stronami i wyszukiwaniem: ${(await launcher.innerText()).slice(0, 1400)}`);
     await launcher.getByLabel(/Szukaj po nazwie/).fill("");
     await launcher.getByText("61 firm pasuje do wyszukiwania", { exact: true }).waitFor({ state: "visible" });
     await page.reload();
-    await launcher.getByRole("heading", { name: "Wybierz wiersze do sprawdzenia", exact: true }).waitFor({ state: "visible" });
+    await activeHeading.getByText("Wybór wierszy", { exact: true }).waitFor({ state: "visible" });
+    await launcher.locator(".company-selection").waitFor({ state: "visible" });
     await page.getByText("Przywrócono wybór. Przygotuj nowe podsumowanie przed startem.", { exact: true }).waitFor({ state: "visible" });
     assert.equal(await launcher.getByText("3 / 500 wybranych", { exact: true }).count(), 1, "wybór firm odtwarza się po przeładowaniu karty");
     assert.equal(await launcher.locator(".submission-confirm").count(), 0, "zgoda i podgląd nie są odtwarzane automatycznie");
@@ -313,8 +358,15 @@ async function main() {
     await launcher.getByLabel("Od wiersza", { exact: true }).fill("2");
     await launcher.getByLabel("Do wiersza", { exact: true }).fill("3");
     await launcher.getByRole("button", { name: "Wybierz firmy" }).click();
+    for (const name of ["Wybierz firmy", "Zakres lub numery wierszy", "Wyczyść zapisany wybór"]) {
+      await assertTextContrast(launcher.getByRole("button", { name }), name);
+    }
     await page.screenshot({ path: resolve(evidenceDir, "05-selection.png"), fullPage: true });
-    await launcher.getByRole("button", { name: "Sprawdź podsumowanie (3)" }).click();
+    const selectedPreviewButton = launcher.getByRole("button", { name: "Podsumuj wybrane firmy (3)" });
+    await selectedPreviewButton.waitFor({ state: "visible", timeout: 6000 }).catch(async () => {
+      throw new Error(`SELECTION_PREVIEW_BUTTON_MISSING state=${JSON.stringify({ selection: (await launcher.locator(".company-selection").innerText().catch(() => "missing")).slice(0, 220), form: await launcher.locator(".submission-selection").innerText().catch(() => "missing"), buttons: await launcher.getByRole("button").allTextContents(), errors: await launcher.locator("[role=alert]").allInnerTexts() })}`);
+    });
+    await selectedPreviewButton.click();
     await activeHeading.getByText("Podsumowanie i start", { exact: true }).waitFor({ state: "visible" });
     await page.getByText("Wybrane wiersze · data 2026-10-06", { exact: true }).waitFor({ state: "visible" });
     assert.equal(previewRequest?.headers["x-csrf-token"], csrfToken);
@@ -324,6 +376,9 @@ async function main() {
     await launcher.getByRole("button", { name: "Potwierdź i uruchom gotowe wiersze" }).click();
     await activeHeading.getByText("Przebieg zadań", { exact: true }).waitFor({ state: "visible" });
     await page.getByText("Zgłoszenie · w kolejce", { exact: true }).waitFor({ state: "visible" });
+    for (const name of ["Wstrzymaj nowe zadania", "Anuluj dalsze przyjmowanie"]) {
+      await assertTextContrast(page.getByRole("button", { name }), name);
+    }
     await page.screenshot({ path: resolve(evidenceDir, "07-progress.png"), fullPage: true });
     assert.equal(startRequest?.headers["x-csrf-token"], csrfToken);
     const { idempotencyKey, ...submittedBody } = startRequest.body;
@@ -337,6 +392,7 @@ async function main() {
     await page.getByRole("heading", { name: "Wyniki tej partii" }).waitFor({ state: "visible" });
     await page.getByText("Firma syntetyczna Alfa", { exact: true }).waitFor({ state: "visible" });
     await page.getByRole("link", { name: "Pobierz raport Excel" }).waitFor({ state: "visible" });
+    await assertTextContrast(page.locator(".oc-results table").getByRole("button", { name: "Otwórz zadanie" }).first(), "Otwórz zadanie");
     const resultSearchStyles = await page.getByLabel("Szukaj firmy").evaluate((input) => {
       const style = getComputedStyle(input);
       return { border: style.borderTopColor, background: style.backgroundColor, text: style.color,
@@ -385,6 +441,43 @@ async function main() {
     await page.getByRole("alert").getByText("Zadanie i import w adresie nie są ze sobą powiązane.", { exact: false }).waitFor({ state: "visible" });
     assert.equal(mismatchedRunBatchRequests, 0, "niespójny run nie otwiera danych importu z innego zestawu");
     assert.equal(await page.locator(".oc-run-detail").count(), 0);
+    profileConflict = true;
+    await page.goto(`${base}/tools/oc-policy-verification?import=${batchId}&step=upload`);
+    await page.locator(".oc-health").getByText("profil przeglądarki jest zajęty", { exact: false }).waitFor({ state: "visible" });
+    await page.locator(".oc-health").screenshot({ path: resolve(evidenceDir, "profile-conflict.png") });
+    profileConflict = false;
+    portalDisabled = true;
+    await page.goto(`${base}/tools/oc-policy-verification?import=${batchId}&step=upload`);
+    await page.locator(".oc-health").getByText("Sprawdzanie OC jest chwilowo wyłączone", { exact: false }).waitFor({ state: "visible" });
+    portalDisabled = false;
+    workerOffline = true;
+    await page.goto(`${base}/tools/oc-policy-verification?import=${batchId}&step=upload`);
+    await page.locator(".oc-health").getByText("Usługa sprawdzania chwilowo nie odpowiada", { exact: false }).waitFor({ state: "visible" });
+    workerOffline = false;
+    await page.goto(`${base}/tools/oc-policy-verification?import=${batchId}&step=upload`);
+    await page.locator(".oc-health").getByText("Możesz rozpocząć sprawdzanie OC", { exact: false }).waitFor({ state: "visible" });
+    uncertainIntervention = true;
+    await page.goto(`${base}/tools/oc-policy-verification?import=${batchId}&step=progress`);
+    await page.getByText("Sprawdź z administratorem lub menedżerem, czy sprawa powstała w Compensie.").waitFor({ state: "visible" });
+    await page.getByRole("button", { name: "Otwórz zgłoszenie" }).click();
+    await page.getByText("Zapisano próbę rozpoczęcia sprawy w Compensie. Automatyzacja tego zadania została zatrzymana, ponieważ wynik nie został potwierdzony.", { exact: false }).waitFor({ state: "visible" });
+    assert.equal(await page.locator(".oc-run-detail").getByText("PORTAL_ACTION_REVIEW", { exact: false }).count(), 0);
+    assert.equal(await page.locator(".oc-run-detail").getByText("Brakujące dane", { exact: false }).count(), 0);
+    await page.locator(".oc-run-detail").screenshot({ path: resolve(evidenceDir, "compensa-intervention.png") });
+    assert.equal(await page.getByRole("button", { name: "Wznów to samo zadanie" }).count(), 0);
+    allowReview = true;
+    await page.reload();
+    await page.getByRole("button", { name: "Otwórz zgłoszenie" }).click();
+    const reviewButton = page.getByRole("button", { name: "Wznów to samo zadanie" });
+    await reviewButton.waitFor({ state: "visible" });
+    const reviewResponse = page.waitForResponse((response) => new URL(response.url()).pathname === `/api/runs/${uncertainRunId}/resume-review`);
+    await reviewButton.evaluate((button) => { button.click(); button.click(); });
+    assert.equal((await reviewResponse).status(), 201);
+    await reviewButton.waitFor({ state: "visible" });
+    assert.equal(reviewRequests, 1, "podwójne kliknięcie wysyła jedno żądanie wznowienia");
+    reviewResponseStatus = 409;
+    await reviewButton.click();
+    await page.getByRole("alert").getByText("Stan zadania zmienił się. Odśwież zgłoszenie.").waitFor({ state: "visible" });
     await page.goto(`${base}/tools/oc-policy-verification?view=legacy`);
     await page.getByRole("heading", { name: "Weryfikacja danych transportowych", exact: true }).waitFor({ state: "visible" });
     for (const [width, height] of [[320, 844], [375, 844], [390, 844], [768, 844], [1024, 768], [1366, 768], [1440, 900], [1920, 1080]]) {

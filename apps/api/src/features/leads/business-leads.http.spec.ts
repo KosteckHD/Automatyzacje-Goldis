@@ -41,7 +41,7 @@ function cookie(role: keyof typeof identities) {
   return `goldis_session=${payload}.${signature}; goldis_csrf=${csrfToken}`;
 }
 
-test("lead allocation summary is authenticated and limited to manager roles", async () => {
+test("lead allocation summary passes the authenticated actor and scope", async () => {
   const previousSecret = process.env.SESSION_SECRET;
   const previousDatabaseUrl = process.env.DATABASE_URL;
   process.env.SESSION_SECRET = sessionSecret;
@@ -55,7 +55,7 @@ test("lead allocation summary is authenticated and limited to manager roles", as
     const { SESSION_PASSWORD_CHANGE_RESOLVER, SESSION_ROLE_RESOLVER, SessionGuard } = await import("../auth");
     const service = {
       async allocationSummary(actor: { userId: string; tenantId: string; role: string }, scope?: string) {
-        if (actor.role !== "manager" && actor.role !== "admin") throw new ForbiddenException();
+        if (actor.role === "auditor") throw new ForbiddenException();
         received.push({ ...actor, resultSetId: scope });
         return { availableCount: 42, resultSetId: scope ?? null, checkedAt: "2026-10-12T08:00:00.000Z" };
       },
@@ -102,14 +102,17 @@ test("lead allocation summary is authenticated and limited to manager roles", as
     };
 
     assert.equal((await get()).status, 401);
-    for (const role of ["operator", "reviewer", "auditor"] as const)
-      assert.equal((await get(role, resultSetId)).status, 403);
+    assert.equal((await get("auditor", resultSetId)).status, 403);
+    assert.equal((await get("operator", resultSetId)).status, 200);
+    assert.equal((await get("reviewer", resultSetId)).status, 200);
     const scoped = await get("manager", resultSetId);
     assert.equal(scoped.status, 200);
     assert.deepEqual(await scoped.json(), { availableCount: 42, resultSetId, checkedAt: "2026-10-12T08:00:00.000Z" });
     const unscoped = await get("admin");
     assert.equal(unscoped.status, 200);
     assert.deepEqual(received, [
+      { userId: identities.operator, tenantId, role: "operator", resultSetId },
+      { userId: identities.reviewer, tenantId, role: "reviewer", resultSetId },
       { userId: identities.manager, tenantId, role: "manager", resultSetId },
       { userId: identities.admin, tenantId, role: "admin", resultSetId: undefined },
     ]);

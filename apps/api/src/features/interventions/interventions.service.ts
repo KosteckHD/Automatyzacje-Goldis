@@ -108,6 +108,11 @@ export class InterventionService {
       portal: row.portal,
       reasonCode: row.reasonCode,
       fieldCode: row.canViewResults ? row.fieldCode : null,
+      compensaStartUnconfirmed:
+        row.canViewResults &&
+        row.portal === "compensa" &&
+        row.lastSafeStep === "compensa_start_intent" &&
+        !row.externalCaseRef?.trim(),
       status: row.status,
       assigneeUserId: row.assigneeUserId,
       assigneeUsername: row.assigneeUsername,

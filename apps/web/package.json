@@ -17,7 +17,8 @@
     "test:run-submission-ui-smoke": "node scripts/run-submission-ui-smoke.cjs",
     "test:oc-workspace-ui-smoke": "node scripts/oc-workspace-ui-smoke.cjs",
     "test:manager-ui-smoke": "node scripts/manager-ui-smoke.cjs",
-    "test:lead-ui-smoke": "node scripts/lead-ui-smoke.cjs"
+    "test:lead-ui-smoke": "node scripts/lead-ui-smoke.cjs",
+    "test:commission-ui-smoke": "node scripts/commission-ui-smoke.cjs"
   },
   "dependencies": {
     "motion": "^12.43.0",

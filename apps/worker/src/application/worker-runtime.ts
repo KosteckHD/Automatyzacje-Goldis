@@ -326,6 +326,7 @@ export async function startRunWorker(options: { startPaused?: boolean } = {}) {
       "SELECT pg_try_advisory_lock(205746858, 1) AS acquired",
     );
     if (ownership.rows[0]?.acquired !== true) throw new Error("PORTAL_WORKER_ALREADY_RUNNING");
+    await pool.query("DELETE FROM worker_runtime_status WHERE worker_id = 'portal-worker-profile-conflict'");
     await invalidateStaleAuthChallenges(pool, browser.sessionId);
     if (runtimeConfig.stagingDirectory && runtimeConfig.stagingKeyVersion) staging = new WorkerResultStagingStore(runtimeConfig.stagingEnvironment);
     if (staging) {
@@ -359,6 +360,13 @@ export async function startRunWorker(options: { startPaused?: boolean } = {}) {
     );
   } catch (error) {
     console.error("RUN_WORKER_PRIVATE_SERVICES_START_FAILED", safeStartupFailureCode(error));
+    if (safeStartupFailureCode(error) === "WORKER_PROFILE_ALREADY_IN_USE") {
+      await pool.query(
+        `INSERT INTO worker_runtime_status (worker_id, mode, portal_config_valid, observed_at)
+         VALUES ('portal-worker-profile-conflict', 'off', false, now())
+         ON CONFLICT (worker_id) DO UPDATE SET observed_at = EXCLUDED.observed_at`,
+      ).catch(() => undefined);
+    }
     inbox.close();
     await codeReceiver?.close();
     await browser.close();

@@ -282,7 +282,7 @@ async function main() {
     assert.notEqual(runResumeRequest?.body.idempotencyKey, runPauseRequest?.body.idempotencyKey);
     await page.getByRole("heading", { name: "Sprawdź wiele wierszy" }).waitFor({ state: "visible" });
     const launcher = page.locator(".submission-launcher");
-    await launcher.getByRole("button", { name: "Pokaż podsumowanie wszystkich firm" }).click();
+    await launcher.getByRole("button", { name: "Przejdź do podsumowania całego importu" }).click();
     await launcher.getByRole("heading", { name: /Rewizja 1/ }).waitFor({ state: "visible" });
     await launcher.getByText("Duplikaty", { exact: true }).waitFor({ state: "visible" });
     const wholeCompaniesPreview = launcher.locator(".prepared-set-company-review");
@@ -321,7 +321,7 @@ async function main() {
     await launcher.getByRole("button", { name: "Zakres lub numery wierszy" }).click();
     await launcher.getByLabel("Od wiersza (zakres partii)").fill("2");
     await launcher.getByLabel("Do wiersza (zakres partii)").fill("4");
-    await page.getByRole("button", { name: "Pokaż podsumowanie" }).click();
+    await page.getByRole("button", { name: "Przejdź do podsumowania" }).click();
     await page.getByRole("heading", { name: /Podsumowanie/ }).waitFor({ state: "visible" });
     await page.getByText("Osobne zadania").waitFor({ state: "visible" });
     await page.getByText(/duplikat — pominięty w zestawie roboczym/i).waitFor({ state: "visible" });
@@ -332,11 +332,11 @@ async function main() {
 
     await launcher.getByRole("button", { name: "Lista numerów" }).click();
     await launcher.getByLabel("Numery wierszy z Excela").fill("2, 2");
-    await launcher.getByRole("button", { name: "Pokaż podsumowanie" }).click();
+    await launcher.getByRole("button", { name: "Przejdź do podsumowania" }).click();
     await page.getByRole("alert").getByText(/Numery muszą być różne/).waitFor({ state: "visible" });
     assert.equal(previews.length, 1, "zduplikowane numery są odrzucane przed wysłaniem do API");
     await launcher.getByLabel("Numery wierszy z Excela").fill("2, 3, 4");
-    await launcher.getByRole("button", { name: "Pokaż podsumowanie" }).click();
+    await launcher.getByRole("button", { name: "Przejdź do podsumowania" }).click();
     await page.getByRole("heading", { name: /Podsumowanie/ }).waitFor({ state: "visible" });
     assert.deepEqual(previews[1].body, { rowNumbers: [2, 3, 4] });
     await page.getByLabel(/Rozumiem podsumowanie/).check();
@@ -347,8 +347,8 @@ async function main() {
     assert.equal(createRequest?.headers["x-csrf-token"], csrfToken);
     assert.deepEqual(createRequest?.body, { rowNumbers: [2, 3, 4], selectionFingerprint: "f".repeat(64), idempotencyKey: createRequest?.body.idempotencyKey });
     assert.match(createRequest?.body.idempotencyKey ?? "", /^[0-9a-f-]{36}$/i);
-    await page.getByText("Wymaga uwagi", { exact: true }).first().waitFor({ state: "visible" });
-    await page.getByText("Wiersz 2", { exact: true }).waitFor({ state: "visible" });
+    const attentionItem = page.getByRole("listitem").filter({ hasText: "Wiersz 2" });
+    await attentionItem.getByText("Wymaga uwagi", { exact: true }).waitFor({ state: "visible" });
     for (const [width, height] of [[320, 844], [375, 844], [390, 844], [768, 844], [1024, 768], [1366, 768], [1440, 900], [1920, 1080]]) {
       await page.setViewportSize({ width, height });
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false, `widok ${width}×${height} nie przewija całej strony poziomo`);

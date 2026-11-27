@@ -9,7 +9,7 @@ import type { Request } from "express";
 import { readSessionPrincipal, type SessionPrincipal, verifyCsrfRequest } from "../auth";
 
 export const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-export const roles = new Set(["admin", "manager", "operator", "reviewer", "auditor"]);
+export const roles = new Set(["admin", "manager", "operator", "reviewer"]);
 export const toolIdPattern = /^[a-z0-9][a-z0-9-]{1,79}$/;
 export const maxPageSize = 100;
 export function requireCsrf(request: Request): void {

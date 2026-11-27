@@ -44,12 +44,18 @@ async function main() {
     const context = await browser.newContext({ viewport: { width: 1360, height: 900 } });
     let role = "manager";
     const calls = [];
+    let logoutCalls = 0;
     await context.route("**/api/**", async (route) => {
       const request = route.request();
       const url = new URL(request.url());
       const path = url.pathname.replace(/^\/api/, "");
       const json = async (payload, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(payload) });
       if (path === "/admin/privileged-confirmations" && request.method() === "POST") return json({ token: "77777777-7777-4777-8777-777777777777.synthetic-step-up-token-123456789012345678901234567890123" });
+      if (path === "/auth/logout") {
+        assert.equal(request.headers()["x-csrf-token"], csrfToken);
+        logoutCalls += 1;
+        return logoutCalls === 1 ? json({ message: "error" }, 500) : json({ ok: true });
+      }
       if (path === "/auth/me") return json({ username: "manager", role, csrfToken, mustChangePassword: false });
       if (path === "/tools") return json({ items: [{ toolId: "oc-policy-verification", displayName: "Weryfikacja polis OC", description: "Sprawdź polisy OC firm z importu.", status: "available", access: { canExecute: role !== "operator", canViewResults: true, canDownloadResults: true } }] });
       if (path === "/imports") return json({ items: [], nextCursor: null });
@@ -72,6 +78,14 @@ async function main() {
     await page.goto(`${base}/team`);
     await page.getByRole("heading", { name: "Pracownicy", exact: true }).waitFor();
     await page.getByText("anna.nowak", { exact: true }).waitFor();
+    const accountButton = page.getByRole("button", { name: "Konto: manager" });
+    await accountButton.waitFor();
+    await accountButton.click();
+    assert.equal(await page.locator("#gold-account-menu").getByRole("link", { name: "Moje konto" }).getAttribute("href"), "/account");
+    await page.keyboard.press("Escape");
+    assert.equal(await accountButton.getAttribute("aria-expanded"), "false");
+    assert.equal(await accountButton.evaluate((el) => document.activeElement === el), true);
+
     await page.getByRole("button", { name: "Zarządzaj" }).click();
     await page.getByRole("button", { name: "Wyłącz konto" }).waitFor();
     await page.getByLabel("Nowe hasło tymczasowe").waitFor();
@@ -121,6 +135,13 @@ async function main() {
     await page.goto(`${base}/team`);
     await page.getByRole("heading", { name: "Ta sekcja jest dostępna dla menedżera" }).waitFor();
     assert.equal(await page.getByRole("button", { name: "Utwórz konto" }).count(), 0);
+    await page.goto(`${base}/tools`);
+    await page.getByRole("button", { name: "Konto: manager" }).click();
+    await page.getByRole("button", { name: "Wyloguj" }).click();
+    await page.getByRole("alert").getByText("Nie udało się wylogować. Spróbuj ponownie.").waitFor();
+    await page.getByRole("button", { name: "Wyloguj" }).click();
+    await page.waitForURL(`${base}/`);
+    assert.equal(logoutCalls, 2, "failed logout can be retried and both requests use CSRF");
     assert.deepEqual(errors, []);
     console.log("manager-ui-smoke: passed manager pages, tool catalog permissions, access mutation, reports, mobile drawer and employee denial");
   } finally {

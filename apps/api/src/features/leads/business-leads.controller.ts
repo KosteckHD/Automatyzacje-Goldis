@@ -74,6 +74,11 @@ export class BusinessLeadController {
     response.send(file.bytes);
   }
 
+  @Get(":id/snapshots/:runId/vehicles")
+  vehicleDetails(@Req() request: Request, @Param("id") id: string, @Param("runId") runId: string) {
+    return this.leads.vehicleDetails(this.actor(request), id, runId);
+  }
+
   @Get(":id/navigation")
   navigation(@Req() request: Request, @Param("id") id: string, @Query() query: LeadScopeInput) {
     return this.leads.navigation(this.actor(request), id, query);

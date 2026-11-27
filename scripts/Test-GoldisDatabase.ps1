@@ -30,6 +30,7 @@ $previousTestPostgresContainer = $env:GOLDIS_TEST_POSTGRES_CONTAINER
 $previousTestPostgresOwner = $env:GOLDIS_TEST_POSTGRES_OWNER
 $fullFlowEnvironmentNames = @('GOLDIS_AUTOMATION_E2E', 'GOLDIS_FULL_FLOW_E2E', 'GOLDIS_PLATFORM_E2E', 'GOLDIS_LIVE_E2E')
 $previousFullFlowEnvironment = @{}
+$testSucceeded = $false
 foreach ($name in $fullFlowEnvironmentNames) { $previousFullFlowEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 try {
     foreach ($name in $fullFlowEnvironmentNames) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
@@ -126,7 +127,18 @@ try {
     Write-Output "DATABASE_SMOKE_BEGIN modes=$($env:GOLDIS_TEST_DB_MODES)"
     npm run test:db-integration
     if ($LASTEXITCODE -ne 0) { throw 'DB_INTEGRATION_FAILED' }
+    $testSucceeded = $true
 } finally {
+    if (-not $testSucceeded -and $env:GOLDIS_E2E_ARTIFACT_DIR) {
+        $savedErrorPreference = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            New-Item -ItemType Directory -Force -Path $env:GOLDIS_E2E_ARTIFACT_DIR | Out-Null
+            if ($created) { docker logs --tail 250 $testContainer 2>&1 | Out-File -FilePath (Join-Path $env:GOLDIS_E2E_ARTIFACT_DIR 'postgres.log') -Encoding utf8 }
+            if ($redisCreated) { docker logs --tail 250 $testRedis 2>&1 | Out-File -FilePath (Join-Path $env:GOLDIS_E2E_ARTIFACT_DIR 'redis.log') -Encoding utf8 }
+        } catch { Write-Warning 'TEST_CONTAINER_LOG_CAPTURE_FAILED' }
+        finally { $ErrorActionPreference = $savedErrorPreference }
+    }
     $env:GOLDIS_TEST_DATABASE_ADMIN_URL = $previousAdminUrl
     $env:REDIS_URL = $previousRedisUrl
     $env:GOLDIS_TEST_REDIS_DISPOSABLE = $previousDisposableRedis

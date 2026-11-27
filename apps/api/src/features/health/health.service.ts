@@ -78,20 +78,22 @@ export class HealthService implements OnModuleDestroy {
   async automation() {
     let servicesReady = false;
     let worker: WorkerRuntimeStatus | null = null;
+    let profileConflictAt: Date | null = null;
     try {
       await sequelize.authenticate();
       servicesReady = await this.redisAvailable();
       if (!servicesReady) throw new Error("REDIS_UNAVAILABLE");
-      const rows = await sequelize.query<WorkerRuntimeStatus>(
-        `SELECT mode, portal_config_valid AS "portalConfigValid", observed_at AS "observedAt"
-           FROM worker_runtime_status WHERE worker_id = 'portal-worker' LIMIT 1`,
+      const rows = await sequelize.query<WorkerRuntimeStatus & { workerId: string }>(
+        `SELECT worker_id AS "workerId", mode, portal_config_valid AS "portalConfigValid", observed_at AS "observedAt"
+           FROM worker_runtime_status WHERE worker_id IN ('portal-worker', 'portal-worker-profile-conflict')`,
         { type: QueryTypes.SELECT },
       );
-      worker = rows[0] ?? null;
+      worker = rows.find((row) => row.workerId === "portal-worker") ?? null;
+      profileConflictAt = rows.find((row) => row.workerId === "portal-worker-profile-conflict")?.observedAt ?? null;
     } catch {
       servicesReady = false;
     }
-    return automationReadiness({ servicesReady, worker });
+    return automationReadiness({ servicesReady, worker, profileConflictAt });
   }
 
   async enrichment() {

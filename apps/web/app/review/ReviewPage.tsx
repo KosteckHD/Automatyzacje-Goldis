@@ -247,10 +247,17 @@ export default function ReviewPage() {
         {session && session.mustChangePassword && <p className="admin-alert">Hasło wymaga zmiany. <a href="/account?required=1">Przejdź do ustawień bezpieczeństwa</a></p>}
         {session?.role === "auditor" && <section className="admin-card"><h2>Brak dostępu do danych operacyjnych</h2><p>Audytor ma dostęp do dziennika audytu. Kolejki decyzji są dostępne dla administratorów i reviewerów.</p><a className="admin-button" href="/audit">Otwórz audyt</a></section>}
         {session && session.role !== "auditor" && <>
-          {session.role !== "operator" && <div className="review-tabs" role="tablist" aria-label="Typ kolejki">
-            <button role="tab" aria-selected={tab === "corrections"} className={tab === "corrections" ? "is-active" : ""} onClick={() => changeTab("corrections")}>Korekty REGON</button>
-            <button role="tab" aria-selected={tab === "conflicts"} className={tab === "conflicts" ? "is-active" : ""} onClick={() => changeTab("conflicts")}>Konflikty danych firm</button>
+          {session.role !== "operator" && <div className="review-tabs" role="tablist" aria-label="Typ kolejki" onKeyDown={(event) => {
+            if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+            event.preventDefault();
+            const nextTab = event.key === "Home" ? "corrections" : event.key === "End" ? "conflicts" : tab === "corrections" ? "conflicts" : "corrections";
+            changeTab(nextTab);
+            document.getElementById(`review-tab-${nextTab}`)?.focus();
+          }}>
+            <button id="review-tab-corrections" type="button" role="tab" aria-controls="review-queue-panel" aria-selected={tab === "corrections"} tabIndex={tab === "corrections" ? 0 : -1} className={tab === "corrections" ? "is-active" : ""} onClick={() => changeTab("corrections")}>Korekty REGON</button>
+            <button id="review-tab-conflicts" type="button" role="tab" aria-controls="review-queue-panel" aria-selected={tab === "conflicts"} tabIndex={tab === "conflicts" ? 0 : -1} className={tab === "conflicts" ? "is-active" : ""} onClick={() => changeTab("conflicts")}>Konflikty danych firm</button>
           </div>}
+          <section id="review-queue-panel" role={session.role === "operator" ? undefined : "tabpanel"} aria-labelledby={session.role === "operator" ? undefined : `review-tab-${tab}`} tabIndex={session.role === "operator" ? undefined : 0}>
           <form className="review-filters" onSubmit={applyFilters}>
             <label>Status<select value={draft.status} onChange={(event) => setDraft({ ...draft, status: event.target.value })}>
               <option value="">{session.role === "operator" ? "Wszystkie" : tab === "corrections" ? "Oczekujące" : "Otwarte"}</option>
@@ -266,7 +273,7 @@ export default function ReviewPage() {
               <option value="">Wszystkie dostępne importy</option>
               {draft.batchId && !importOptions.some((option) => option.batchId === draft.batchId) && <option value={draft.batchId}>Import z aktywnego linku · {draft.batchId.slice(0, 8)}</option>}
               {importOptions.map((option) => <option key={option.batchId} value={option.batchId}>{option.fileName} · {displayDate(option.createdAt)}</option>)}
-            </select><small className="review-filter-hint">Wyszukaj nazwę pliku poniżej. Importy są ograniczone do widocznej kolejki.</small></label>
+            </select><small className="review-filter-hint">Wyszukaj import po nazwie pliku. Lista jest ograniczona do widocznej kolejki.</small></label>
             <label>Szukaj importu<input type="search" value={importSearch} maxLength={120} onChange={(event) => setImportSearch(event.target.value)} placeholder="Wpisz nazwę pliku" /></label>
             <label>Narzędzie<select value={draft.toolId} onChange={(event) => setDraft({ ...draft, toolId: event.target.value })}>
               <option value="">Wszystkie dostępne</option>
@@ -299,6 +306,7 @@ export default function ReviewPage() {
                   })} />)}
           </section>}
           {page?.hasMore && <div className="review-pagination"><span>Limit {page.limit} rekordów na stronę</span><button type="button" className="admin-quiet" disabled={loading} onClick={nextPage}>Następna strona</button></div>}
+          </section>
         </>}
       </div>
     </main>

@@ -387,7 +387,7 @@ export default function HistoryList({ kind }: { kind: HistoryKind }) {
   }
 
   const title = kind === "imports" ? uiLabels.importHistory : kind === "runs" ? uiLabels.runs : "Historia wyników OC";
-  const description = kind === "imports" ? "Wróć do wcześniejszego importu i zobacz, ile wierszy wymaga przeglądu."
+  const description = kind === "imports" ? "Wybierz wcześniejszy import, aby kontynuować pracę w automatyzacji bez ponownego przesyłania pliku."
     : kind === "runs" ? "Śledź wykonanie zadań dla dozwolonych importów."
       : "Zobacz wyniki zakończone, także zadania bez aktualnych polis OC.";
   const returnTo = `${windowSafePath()}${typeof window === "undefined" ? "" : window.location.search}`;
@@ -425,10 +425,10 @@ export default function HistoryList({ kind }: { kind: HistoryKind }) {
           {deletionJobs.length === 0 ? <p className="deletion-job-list-empty">Trwałe zlecenia usuwania pojawią się tutaj po ich utworzeniu.</p>
             : <ul>{deletionJobs.map((job) => <li key={job.jobId}>
               <div><strong>{deletionJobStatusLabels[job.status] ?? job.status}</strong>
-                <span>{job.targetType === "run" ? "Wynik zadania" : job.targetType === "artifact" ? "Plik Excel" : job.targetType === "import" ? "Import i powiązane dane" : job.targetType} · {job.targetId.slice(0, 8)}</span>
+                <span>{job.targetType === "run" ? "Wynik zadania" : job.targetType === "artifact" ? "Plik Excel" : job.targetType === "import" ? "Import i powiązane dane" : job.targetType}</span><details className="history-technical-details"><summary>Szczegóły techniczne</summary><span>Identyfikator: <code>{job.targetId}</code></span>{job.errorCode && <span>Kod błędu: <code>{job.errorCode}</code></span>}</details>
                 {job.createdAt && <time dateTime={job.createdAt}>{displayDate(job.createdAt)}</time>}
               </div>
-              <p>{job.filesRemoved} z {job.fileCount} plików{job.errorCode ? ` · ${job.errorCode}` : ""}</p>
+              <p>{job.filesRemoved} z {job.fileCount} plików</p>
             </li>)}</ul>}
         </section>}
         {error && <p className="history-error" role="alert">{error}</p>}
@@ -443,13 +443,13 @@ export default function HistoryList({ kind }: { kind: HistoryKind }) {
               <h2>{kind === "imports" ? item.fileName || "Import bez nazwy pliku" : item.sourceFileName ? `${item.sourceFileName} · wiersz ${item.rowNumber ?? "—"}` : `Wynik · wiersz ${item.rowNumber ?? "—"}`}</h2>
               <p>{kind === "imports" ? `${polishCount(item.totalRows ?? 0, "wiersz", "wiersze", "wierszy")} · ${polishCount(item.reviewCount ?? 0, "pozycja do przeglądu", "pozycje do przeglądu", "pozycji do przeglądu")}${item.ownerLabel ? ` · ${item.ownerLabel}` : ""}`
                 : kind === "results" ? `${runLabels[item.status ?? ""] ?? item.status} · ${item.status === "no_matching_policies" ? "Brak polis OC aktualnych na dzień sprawdzenia" : `${item.policyCounts?.currentOcCount ?? 0} aktualnych polis OC · ${item.policyCounts?.totalOcCount ?? 0} w danych źródłowych`}`
-                  : `${runLabels[item.status ?? ""] ?? item.status} · data sprawdzenia ${item.referenceDate ?? "—"}${item.errorCode ? ` · ${item.errorCode}` : ""}`}</p>
-              {item.batchId && <details className="history-technical-details"><summary>Szczegóły techniczne</summary><span>Identyfikator importu: <code>{item.batchId}</code></span></details>}
+                  : `${runLabels[item.status ?? ""] ?? item.status} · data sprawdzenia ${item.referenceDate ?? "—"}`}</p>
+              {(item.batchId || item.errorCode) && <details className="history-technical-details"><summary>Szczegóły techniczne</summary>{item.batchId && <span>Identyfikator importu: <code>{item.batchId}</code></span>}{item.errorCode && <span>Kod błędu: <code>{item.errorCode}</code></span>}</details>}
               <time dateTime={item.createdAt}>{displayDate(item.createdAt)}</time>
             </div>
             <div className="history-row-actions">
               {moduleAvailable
-                ? <a className="history-open" href={kind === "imports" ? `/imports/${item.id}` : kind === "results" ? `/runs/${item.id}` : workspace}>{kind === "imports" ? "Otwórz import" : kind === "results" ? "Otwórz wynik" : "Otwórz zadanie"}</a>
+                ? <a className="history-open" href={kind === "imports" ? `/imports/${item.id}` : kind === "results" ? `/runs/${item.id}` : workspace}>{kind === "imports" ? "Użyj w automatyzacji" : kind === "results" ? "Otwórz wynik" : "Otwórz zadanie"}</a>
                 : <span className="history-muted">Moduł narzędzia nie jest jeszcze dostępny</span>}
               {kind === "results" && item.status === "completed" && item.artifactAvailable && (canDownload
                 ? <a className="history-download" href={`/api/runs/${item.id}/artifact`}>Pobierz Excel</a>

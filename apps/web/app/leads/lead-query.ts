@@ -1,17 +1,18 @@
 export type LeadScope = "mine" | "pool";
-export type ContactStatus = "not_contacted" | "offer_accepted" | "not_interested";
+export type ContactStatus = "not_contacted" | "contacted" | "offer_accepted" | "not_interested";
 export type LeadViewQuery = Readonly<{
   scope: LeadScope;
   search: string;
   contactStatus: ContactStatus | "";
   resultSetId: string | null;
   cursor: string | null;
+  page?: number;
   direction: "next" | "previous";
 }>;
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const CONTACT_STATUSES = new Set<ContactStatus>(["not_contacted", "offer_accepted", "not_interested"]);
-const RETURN_QUERY_KEYS = new Set(["scope", "search", "contactStatus", "resultSetId", "cursor", "direction"]);
+const CONTACT_STATUSES = new Set<ContactStatus>(["not_contacted", "contacted", "offer_accepted", "not_interested"]);
+const RETURN_QUERY_KEYS = new Set(["scope", "search", "contactStatus", "resultSetId", "cursor", "direction", "page"]);
 
 function single(params: URLSearchParams, key: string): string | null {
   const values = params.getAll(key);
@@ -33,11 +34,14 @@ export function parseLeadViewQuery(search: string, defaultScope: LeadScope): Lea
   const resultSetId = single(params, "resultSetId");
   if (resultSetId && !UUID.test(resultSetId)) throw new Error("Nieprawidłowy identyfikator wyników w adresie.");
   const cursor = single(params, "cursor");
+  const rawPage = single(params, "page");
+  const page = rawPage === null ? undefined : Number(rawPage);
+  if (rawPage !== null && (!/^\d+$/.test(rawPage) || !Number.isSafeInteger(page) || page! < 1 || page! > 1000000 || cursor)) throw new Error("Nieprawidłowy numer strony.");
   const directionValue = single(params, "direction") ?? "next";
   if (directionValue !== "next" && directionValue !== "previous") throw new Error("Nieprawidłowy kierunek stronicowania.");
   if (directionValue === "previous" && !cursor) throw new Error("Adres poprzedniej strony nie zawiera kursora.");
 
-  return { scope, search: searchValue, contactStatus: statusValue as ContactStatus | "", resultSetId, cursor, direction: directionValue };
+  return { scope, search: searchValue, contactStatus: statusValue as ContactStatus | "", resultSetId, cursor, direction: directionValue, page };
 }
 
 export function serializeLeadViewQuery(query: LeadViewQuery, includePagination = true): string {
@@ -50,6 +54,7 @@ export function serializeLeadViewQuery(query: LeadViewQuery, includePagination =
     params.set("cursor", query.cursor);
     if (query.direction !== "next") params.set("direction", query.direction);
   }
+  if (includePagination && !query.cursor && query.page && query.page > 1) params.set("page", String(query.page));
   return params.toString();
 }
 

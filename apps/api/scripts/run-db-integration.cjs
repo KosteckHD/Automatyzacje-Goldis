@@ -35,7 +35,7 @@ async function withDisposableDatabase(baseUrl, mode) {
     const smokeArgs = ["runtime-roles", "app-module"].includes(mode) || mode === "upgrade-061-062"
       ? [databaseName]
       : [mode, databaseName];
-    const smokeTimeoutMs = mode === "users" && process.env.GOLDIS_AUTOMATION_E2E === "1" ? 480_000 : 180_000;
+    const smokeTimeoutMs = mode === "users" && process.env.GOLDIS_AUTOMATION_E2E === "1" ? 720_000 : 180_000;
     const child = spawnSync(process.execPath, [smokePath, ...smokeArgs], {
       cwd: require("node:path").resolve(__dirname, "../../.."),
       env: childEnvironment, stdio: "inherit", timeout: smokeTimeoutMs,

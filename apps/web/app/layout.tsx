@@ -15,6 +15,7 @@ import "./run-submissions.css";
 import "./import-preparations.css";
 import "./legacy-platform-frame.css";
 import "./styles/light-theme.css";
+import "./styles/typography.css";
 
 const newsreader = localFont({
   src: "./fonts/Newsreader.ttf",

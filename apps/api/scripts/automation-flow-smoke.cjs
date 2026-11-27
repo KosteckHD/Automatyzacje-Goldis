@@ -1,9 +1,9 @@
 const assert = require("node:assert/strict");
-const { spawn } = require("node:child_process");
+const { fork, spawn } = require("node:child_process");
 const { randomBytes, randomUUID } = require("node:crypto");
 const { createRequire } = require("node:module");
 const { createServer: createProbeServer } = require("node:net");
-const { mkdtemp, readFile, rm } = require("node:fs/promises");
+const { mkdir, mkdtemp, readFile, rm, writeFile } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
 
@@ -61,7 +61,9 @@ module.exports = async function automationFlowSmoke() {
   const pool = new Pool({ connectionString: process.env.DATABASE_URL });
   const inbox = new OneTimeCodeInbox();
   const shutdown = new AbortController();
-  let app, receiver, worker, queue, browser, webServer, webBrowser, webPage, fixtureHeartbeat;
+  let app, receiver, worker, queue, browser, webServer, webBrowser, webPage, uiContext, fixtureHeartbeat, processFixture;
+  const nextOutput = [];
+  const processFixtureOutput = [];
   let currentScenario = "authenticated";
   let observedSmsSubmissions = 0;
   let observedResends = 0;
@@ -184,13 +186,47 @@ module.exports = async function automationFlowSmoke() {
       (worker_id, mode, portal_config_valid, observed_at) VALUES ('portal-worker','live',true,clock_timestamp())
       ON CONFLICT (worker_id) DO UPDATE SET mode='live',portal_config_valid=true,observed_at=clock_timestamp()`);
     await publishFixtureHeartbeat();
-    fixtureHeartbeat = setInterval(() => { void publishFixtureHeartbeat().catch(() => failures.push("HEARTBEAT")); }, 5000);
+    let fixtureHeartbeatFlight = Promise.resolve();
+    const scheduleFixtureHeartbeat = () => {
+      fixtureHeartbeatFlight = fixtureHeartbeatFlight.then(() => publishFixtureHeartbeat()).catch(() => { failures.push("HEARTBEAT"); });
+    };
+    fixtureHeartbeat = setInterval(scheduleFixtureHeartbeat, 5000);
     fixtureHeartbeat.unref();
+    const conflictingWorker = spawn(process.execPath, [resolve(__dirname, "../../worker/dist/run-worker.js")], {
+      env: { ...process.env, WORKER_PROFILE_DIR: join(root, "profile"), WORKER_LIVE_PORTALS: "0", WORKER_START_PAUSED: "0", GOLDIS_API_READY_URL: `${origin}/api/health/ready` },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let conflictOutput = "";
+    for (const stream of [conflictingWorker.stdout, conflictingWorker.stderr]) stream.on("data", (chunk) => { conflictOutput += String(chunk); });
+    const conflictExit = await new Promise((resolveExit, reject) => {
+      const timer = setTimeout(() => { conflictingWorker.kill(); reject(new Error("PROFILE_CONFLICT_PROCESS_TIMEOUT")); }, 15_000);
+      conflictingWorker.once("error", (error) => { clearTimeout(timer); reject(error); });
+      conflictingWorker.once("exit", (code) => { clearTimeout(timer); resolveExit(code); });
+    });
+    assert.equal(conflictExit, 1);
+    assert.match(conflictOutput, /WORKER_PROFILE_ALREADY_IN_USE/);
+    await waitUntil(async () => {
+      const health = await (await fetch(`${origin}/api/health/automation`)).json();
+      return health.automationReady && !health.profileConflict;
+    }, "PROFILE_CONFLICT_HEALTHY_WORKER", 10_000);
+    clearInterval(fixtureHeartbeat);
+    fixtureHeartbeat = null;
+    await fixtureHeartbeatFlight;
+    await pool.query("DELETE FROM worker_runtime_status WHERE worker_id = 'portal-worker'");
+    await waitUntil(async () => (await (await fetch(`${origin}/api/health/automation`)).json()).profileConflict === true,
+      "PROFILE_CONFLICT_OFFLINE_WORKER", 10_000);
+    await publishFixtureHeartbeat();
+    await waitUntil(async () => {
+      const health = await (await fetch(`${origin}/api/health/automation`)).json();
+      return health.automationReady && !health.profileConflict;
+    }, "PROFILE_CONFLICT_RECOVERED_WORKER", 10_000);
+    fixtureHeartbeat = setInterval(scheduleFixtureHeartbeat, 5000);
+    fixtureHeartbeat.unref();
+    console.log("PROFILE_CONFLICT_PROCESS_PASS liveWorkerPreserved=true offlineConflictVisible=true recoveryVisible=true");
     const webRoot = resolve(__dirname, "../../web");
     const webRequire = createRequire(resolve(webRoot, "package.json"));
     const workerRequire = createRequire(resolve(__dirname, "../../worker/package.json"));
     const nextBin = webRequire.resolve("next/dist/bin/next");
-    const nextOutput = [];
     webServer = spawn(process.execPath, [nextBin, "dev", "-p", String(webPort)], {
       cwd: webRoot,
       stdio: ["ignore", "pipe", "pipe"],
@@ -203,7 +239,8 @@ module.exports = async function automationFlowSmoke() {
     await waitForNext(webOrigin, webServer);
     const { chromium: uiChromium } = workerRequire("playwright");
     webBrowser = await uiChromium.launch({ headless: true });
-    const uiContext = await webBrowser.newContext({ viewport: { width: 1440, height: 960 }, acceptDownloads: true });
+    uiContext = await webBrowser.newContext({ viewport: { width: 1440, height: 960 }, acceptDownloads: true });
+    if (process.env.GOLDIS_E2E_ARTIFACT_DIR) await uiContext.tracing.start({ screenshots: true, snapshots: true });
     webPage = await uiContext.newPage();
     const uiErrors = [];
     const uiExternalRequests = [];
@@ -235,9 +272,10 @@ module.exports = async function automationFlowSmoke() {
     }
     await webPage.getByLabel("Użytkownik").fill(overrides.GOLDIS_ADMIN_USER);
     await webPage.getByLabel("Hasło").fill(password);
-    const uiLoginPromise = webPage.waitForResponse((response) => new URL(response.url()).pathname === "/api/auth/login", { timeout: 30_000 });
-    await webPage.getByRole("button", { name: "Przejdź do panelu" }).click();
-    const uiLoginResponse = await uiLoginPromise;
+    const [uiLoginResponse] = await Promise.all([
+      webPage.waitForResponse((response) => new URL(response.url()).pathname === "/api/auth/login", { timeout: 30_000 }),
+      webPage.getByRole("button", { name: "Zaloguj się", exact: true }).click(),
+    ]);
     assert.equal(uiLoginResponse.status(), 201, "real UI login should use the API");
     await webPage.waitForURL((url) => url.pathname === "/dashboard", { timeout: 30_000 });
     await webPage.goto(`${webOrigin}/tools/oc-policy-verification`, { waitUntil: "domcontentloaded" });
@@ -323,7 +361,7 @@ module.exports = async function automationFlowSmoke() {
     await webPage.getByLabel("Użytkownik").fill(operatorUsername);
     await webPage.getByLabel("Hasło").fill(operatorPassword);
     const operatorLoginPromise = webPage.waitForResponse((response) => new URL(response.url()).pathname === "/api/auth/login", { timeout: 30_000 });
-    await webPage.getByRole("button", { name: "Przejdź do panelu" }).click();
+    await webPage.getByRole("button", { name: "Zaloguj się", exact: true }).click();
     const operatorLoginResponse = await operatorLoginPromise;
     assert.equal(operatorLoginResponse.status(), 201, "real UI should authenticate the synthetic operator");
     await webPage.getByRole("heading", { name: "Zaloguj się" }).waitFor({ state: "hidden", timeout: 30_000 });
@@ -386,7 +424,7 @@ module.exports = async function automationFlowSmoke() {
       const landingAuditResponse = account.role === "auditor"
         ? webPage.waitForResponse((response) => new URL(response.url()).pathname === "/api/audit/events" && response.status() === 200, { timeout: 30_000 })
         : null;
-      await webPage.getByRole("button", { name: "Przejdź do panelu" }).click();
+      await webPage.getByRole("button", { name: "Zaloguj się", exact: true }).click();
       const roleLoginResponse = await roleLoginPromise;
       assert.equal(roleLoginResponse.status(), 201, `real UI should authenticate ${account.role}`);
       const landingPath = account.role === "auditor" ? "/audit" : account.role === "reviewer" ? "/review" : "/dashboard";
@@ -631,15 +669,161 @@ module.exports = async function automationFlowSmoke() {
       }
       console.log(`AUTOMATION_FLOW_SCENARIO_PASS scenario=${scenario} realHTTP=true realQueue=true productionProcessor=true realDB=true browser=fixture`);
     }
+    await worker.pause(true);
+    await worker.close();
+    worker = null;
+    await browser.close();
+    browser = null;
+    const { RunRecoveryService } = require("../dist/features/runs/run-recovery.service");
+    const recovery = app.get(RunRecoveryService);
+    for (const stopAt of ["before", "after", "pause"]) {
+      currentScenario = `process_restart_${stopAt}`;
+      const batchId = randomUUID();
+      const createdAt = new Date();
+      await models.ImportBatch.create({ id: batchId, tenantId: tenant.tenantId, ownerUserId: userId, toolId: "oc-policy-verification",
+        fileName: "synthetic-restart.xlsx", sha256: randomBytes(32).toString("hex"), totalRows: 1, invalidRows: 0, createdAt });
+      await models.SourceRow.create({ id: randomUUID(), batchId, rowNumber: 2, companyName: "Synthetic Company", decisionMakerName: "Ala Testowa",
+        nipRaw: "", address: "Synthetic 1", postalCode: "00-000", city: "Synthetic", regonRaw: "998877664", regon: "998877664", effectiveRegon: "998877664", issues: [] });
+      const preparationResponse = await fetch(`${origin}/api/imports/${batchId}/preparations`, {
+        method: "POST", headers, body: JSON.stringify({ idempotencyKey: `synthetic-restart-${randomUUID()}` }),
+      });
+      assert.equal(preparationResponse.status, 201);
+      const { preparationId } = await preparationResponse.json();
+      await waitUntil(async () => {
+        const response = await fetch(`${origin}/api/imports/${batchId}/preparations/${preparationId}`, { headers });
+        const current = await response.json();
+        return current.sealedAt ? current : null;
+      }, "RESTART_PREPARATION");
+      const startFixture = async (phase) => {
+        const messages = [];
+        processFixture = fork(resolve(__dirname, "automation-worker-process-fixture.cjs"), [], { env: process.env, stdio: ["ignore", "ignore", "pipe", "ipc"] });
+        processFixture.stderr.on("data", (chunk) => {
+          processFixtureOutput.push(String(chunk));
+          if (processFixtureOutput.join("").length > 12_000) processFixtureOutput.splice(0, processFixtureOutput.length - 1);
+        });
+        processFixture.on("message", (message) => messages.push(message));
+        processFixture.send({ profile: join(root, `restart-${stopAt}-${phase}`), config, pzuHtml: home(false), compensaHtml, stopAt: phase === "first" ? stopAt : "none" });
+        await waitUntil(() => {
+          const failure = messages.find((message) => message.event === "error" || message.event === "worker_error");
+          if (failure) throw new Error(`RESTART_FIXTURE_${failure.message ?? failure.event}`);
+          if (processFixture.exitCode !== null) throw new Error("RESTART_FIXTURE_EXITED");
+          return messages.some((message) => message.event === "ready");
+        }, "RESTART_WORKER_READY");
+        return messages;
+      };
+      const firstMessages = await startFixture("first");
+      const created = await fetch(`${origin}/api/runs`, { method: "POST", headers, body: JSON.stringify({ batchId, rowNumber: 2 }) });
+      assert.equal(created.status, 201);
+      const { id: runId } = await created.json();
+      await waitUntil(() => firstMessages.some((message) => message.event === "barrier"), "RESTART_BARRIER", 90_000);
+      if (stopAt === "pause") {
+        await webPage.evaluate(async () => {
+          const me = await (await fetch("/api/auth/me", { credentials: "same-origin" })).json();
+          await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin", headers: { "X-CSRF-Token": me.csrfToken } });
+        });
+        await webPage.goto(webOrigin, { waitUntil: "domcontentloaded" });
+        await webPage.getByLabel("Użytkownik").fill(overrides.GOLDIS_ADMIN_USER);
+        await webPage.getByLabel("Hasło").fill(password);
+        await webPage.getByRole("button", { name: "Zaloguj się", exact: true }).click();
+        await webPage.waitForURL((url) => url.pathname === "/dashboard", { timeout: 30_000 });
+        await webPage.goto(`${webOrigin}/tools/oc-policy-verification?import=${batchId}&run=${runId}&step=progress`);
+        const detail = webPage.locator(".oc-run-detail");
+        await detail.getByRole("button", { name: "Wstrzymaj po bieżącej akcji" }).click();
+        processFixture.send({ event: "release" });
+        await waitUntil(async () => {
+          const run = await models.AutomationRun.findByPk(runId);
+          return run.controlState === "paused" && !run.executionId;
+        }, "UI_PAUSE_ACK", 90_000);
+        await detail.getByRole("button", { name: "Wznów zadanie" }).click();
+        await waitUntil(async () => {
+          const run = await models.AutomationRun.findByPk(runId);
+          return run.status === "completed" && !run.executionId;
+        }, "UI_RESUME_COMPLETED", 120_000);
+        await webPage.reload();
+        const download = webPage.waitForEvent("download", { timeout: 30_000 });
+        await webPage.getByRole("link", { name: "Pobierz wynik tego zadania", exact: true }).click();
+        const artifact = await download;
+        const workbook = new (require("exceljs").Workbook)();
+        await workbook.xlsx.load(await readFile(await artifact.path()));
+        assert.ok(workbook.worksheets.some((sheet) => sheet.getSheetValues().flat(2).includes("90010100016")));
+        await waitUntil(() => ["start", "save", "ufg"].every((event) => firstMessages.some((message) => message.event === event)), "UI_PAUSE_ACTION_COUNTS");
+        assert.equal(firstMessages.filter((message) => message.event === "start").length, 1);
+        assert.equal(firstMessages.filter((message) => message.event === "save").length, 1);
+        assert.equal(firstMessages.filter((message) => message.event === "ufg").length, 1);
+        const finished = new Promise((resolveExit) => processFixture.once("exit", resolveExit));
+        processFixture.kill();
+        await finished;
+        processFixture = null;
+        console.log("AUTOMATION_UI_ACTIVE_WORKER_PAUSE_PASS sameRun=true safeAck=true xlsx=true");
+        continue;
+      }
+      const prior = await models.AutomationRun.findByPk(runId);
+      if (stopAt === "after") assert.equal(prior.lastSafeStep, "compensa_start_intent");
+      const stopped = new Promise((resolveExit) => processFixture.once("exit", resolveExit));
+      processFixture.kill("SIGKILL");
+      await stopped;
+      processFixture = null;
+      await models.AutomationRun.update({ leaseExpiresAt: new Date(Date.now() - 1000) }, { where: { id: runId } });
+      await recovery.recoverOrphanRuns();
+      const secondMessages = await startFixture("second");
+      const recovered = await waitUntil(async () => {
+        const run = await models.AutomationRun.findByPk(runId);
+        return ["completed", "waiting_for_manual_data", "failed"].includes(run.status) ? run : null;
+      }, "RESTART_RESULT", 120_000);
+      if (stopAt === "before") {
+        assert.equal(recovered.status, "completed");
+        await waitUntil(() => ["start", "save", "ufg"].every((event) => secondMessages.some((message) => message.event === event)), "RESTART_ACTION_COUNTS");
+        assert.equal(secondMessages.filter((message) => message.event === "start").length, 1);
+        assert.equal(secondMessages.filter((message) => message.event === "save").length, 1);
+        assert.equal(secondMessages.filter((message) => message.event === "ufg").length, 1);
+        const artifact = await fetch(`${origin}/api/runs/${runId}/artifact`, { headers });
+        assert.equal(artifact.status, 200);
+        const workbook = new (require("exceljs").Workbook)();
+        await workbook.xlsx.load(Buffer.from(await artifact.arrayBuffer()));
+        assert.ok(workbook.worksheets.some((sheet) => sheet.getSheetValues().flat(2).includes("90010100016")));
+      } else {
+        assert.equal(recovered.status, "waiting_for_manual_data");
+        assert.equal(recovered.lastSafeStep, "compensa_start_intent");
+        assert.equal(firstMessages.filter((message) => message.event === "start").length, 1);
+        assert.equal(secondMessages.filter((message) => message.event === "start").length, 0);
+        assert.equal(secondMessages.filter((message) => ["save", "ufg"].includes(message.event)).length, 0);
+        const starts = await models.RunEvent.count({ where: { runId, step: "compensa_start_intent" } });
+        assert.equal(starts, 1, "an uncertain start must not be repeated after process termination");
+      }
+      assert.equal(secondMessages.some((message) => message.event === "barrier"), false);
+      const finished = new Promise((resolveExit) => processFixture.once("exit", resolveExit));
+      processFixture.kill();
+      await finished;
+      processFixture = null;
+      console.log(`AUTOMATION_PROCESS_RESTART_PASS stop=${stopAt} sameRun=true status=${recovered.status}`);
+    }
     console.log("AUTOMATION_FLOW_SMOKE_PASS payerSkipContinues=true incompleteCustomerStopsRow=true skippedUI=true authenticated=true smsPlatformHandoff=true rejectedReentry=true freshMfaRetry=true concurrentRetryFenced=true timeoutResume=true retryLimit=two staleIframeResends=zero knownAd=true notFoundStopsCompensa=true xlsx=true livePortals=false modalUI=true realFrontendApi=true");
   } catch (error) {
     console.error("AUTOMATION_FLOW_CASE_FAILED", currentScenario, error.message);
+    if (process.env.GOLDIS_E2E_ARTIFACT_DIR) {
+      try {
+        const artifactDir = resolve(process.env.GOLDIS_E2E_ARTIFACT_DIR);
+        await mkdir(artifactDir, { recursive: true });
+        await writeFile(join(artifactDir, "next.log"), nextOutput.join(""));
+        await writeFile(join(artifactDir, "worker.log"), processFixtureOutput.join(""));
+        if (webPage && !webPage.isClosed()) await webPage.screenshot({ path: join(artifactDir, "automation-failure.png") });
+        if (uiContext) await uiContext.tracing.stop({ path: join(artifactDir, "automation-trace.zip") });
+      } catch {
+        console.error("AUTOMATION_FIXTURE_ARTIFACT_WRITE_FAILED");
+      }
+    }
     if (webPage && !webPage.isClosed()) console.error("AUTOMATION_FIXTURE_UI_STATE", JSON.stringify({
       url: webPage.url(), headings: await webPage.locator("h1,h2,h3").allTextContents().catch(() => []),
       alerts: await webPage.getByRole("alert").allTextContents().catch(() => []),
     }));
     throw error;
   } finally {
+    if (processFixture && processFixture.exitCode === null && processFixture.signalCode === null) {
+      const child = processFixture;
+      const exited = new Promise((resolveExit) => child.once("exit", resolveExit));
+      child.kill();
+      await Promise.race([exited, new Promise((resolveDelay) => setTimeout(resolveDelay, 5000))]);
+    }
     if (fixtureHeartbeat) clearInterval(fixtureHeartbeat);
     shutdown.abort();
     if (webBrowser) await webBrowser.close();

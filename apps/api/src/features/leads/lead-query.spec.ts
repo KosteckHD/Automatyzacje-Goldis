@@ -24,6 +24,7 @@ test("normalizes one shared lead scope and preserves the legacy cursor payload",
       resultSetId,
       search: "Firma",
       limit: 25,
+      page: null,
       cursor: { createdAt, leadId },
       direction: "previous",
       includeSummary: false,
@@ -60,4 +61,14 @@ test("escapes SQL wildcard characters and shares the restrictive ACL predicate",
   assert.match(predicate, /contactStatus/);
   assert.match(predicate, /resultSetId/);
   assert.match(predicate, /search/);
+});
+
+
+test("team visibility is restricted to managers and admins", () => {
+  const query = normalizeLeadQuery({ scope: "pool" });
+  for (const role of ["operator", "reviewer", "auditor"])
+    assert.equal(leadScopeReplacements({ tenantId: "tenant", userId: "user", role }, query).canViewTeam, false);
+  for (const role of ["manager", "admin"])
+    assert.equal(leadScopeReplacements({ tenantId: "tenant", userId: "user", role }, query).canViewTeam, true);
+  assert.match(leadScopePredicate(), /:canViewTeam = TRUE/);
 });

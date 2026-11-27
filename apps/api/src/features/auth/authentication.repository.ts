@@ -66,7 +66,7 @@ export class AuthenticationRepository {
         transaction,
         lock: transaction.LOCK.UPDATE,
       });
-      if (!membership || !["admin", "manager", "operator", "reviewer", "auditor"].includes(membership.role)) {
+      if (!membership || !["admin", "manager", "operator", "reviewer"].includes(membership.role)) {
         throw new UnauthorizedException("Nieprawidłowy login lub hasło");
       }
       role = membership.role;

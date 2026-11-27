@@ -2,7 +2,7 @@ import { DataTypes, Model } from "sequelize";
 import { registerModel } from "../../infrastructure/database/model-registry";
 
 export type BusinessLeadResultStatus = "processing" | "ready" | "failed";
-export type BusinessLeadContactStatus = "not_contacted" | "offer_accepted" | "not_interested";
+export type BusinessLeadContactStatus = "not_contacted" | "contacted" | "offer_accepted" | "not_interested";
 
 export class BusinessLeadModel extends Model {
   declare leadId: string;

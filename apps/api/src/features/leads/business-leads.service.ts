@@ -12,11 +12,13 @@ import ExcelJS from "exceljs";
 import { Op, QueryTypes, type Transaction as SequelizeTransaction, Transaction } from "sequelize";
 import { isResourceTombstoned } from "../../contracts/deletion-barrier";
 import {
+  AutomationRun,
   BusinessLead,
   CanonicalEntity,
   LeadAllocation,
   LeadResultSnapshot,
   LeadRunLink,
+  OcPolicyRecord,
   ResultSet,
   SourceEntityLink,
   SourceRow,
@@ -50,7 +52,7 @@ function hash(value: unknown): string {
 }
 
 function parseStatus(value: unknown): BusinessLead["contactStatus"] {
-  if (value === "not_contacted" || value === "offer_accepted" || value === "not_interested") return value;
+  if (value === "not_contacted" || value === "contacted" || value === "offer_accepted" || value === "not_interested") return value;
   throw new BadRequestException("Wybierz jeden z dostępnych statusów kontaktu");
 }
 
@@ -63,7 +65,7 @@ function roleCanAssign(role: string): boolean {
 
 function allocationCandidateWhere(): string {
   return `lead.tenant_id = :tenantId AND lead.tool_id = :toolId
-    AND lead.result_status = 'ready' AND lead.assigned_to_user_id IS NULL
+    AND lead.result_status = 'ready' AND lead.assigned_to_user_id = :userId
     AND result_set.batch_id IS NOT NULL
     AND NOT EXISTS (SELECT 1 FROM resource_tombstones deletion WHERE deletion.tenant_id = result_set.tenant_id
       AND deletion.resource_type = 'import' AND deletion.resource_id = result_set.batch_id AND deletion.state <> 'completed')
@@ -161,9 +163,9 @@ export class BusinessLeadService {
             contactData,
             resultStatus: "processing",
             contactStatus: "not_contacted",
-            assignedToUserId: null,
-            assignedByUserId: null,
-            assignedAt: null,
+            assignedToUserId: resultSet.actorUserId,
+            assignedByUserId: resultSet.actorUserId,
+            assignedAt: createdAt,
             contactStatusVersion: 1,
             contactStatusUpdatedAt: null,
             createdAt,
@@ -326,7 +328,7 @@ export class BusinessLeadService {
     }
   }
 
-  private mapLead(row: Record<string, unknown>) {
+  private mapLead(row: Record<string, unknown>, actor: Actor) {
     const status = String(row.contactStatus);
     return {
       id: row.leadId,
@@ -396,21 +398,21 @@ export class BusinessLeadService {
             ];
           })
         : [],
-      canEditContactStatus: row.assignedToUserId === row.currentUserId,
-      canReleaseAssignment: row.assignedToUserId === row.currentUserId,
+      canEditContactStatus: roleCanRead(actor.role) &&
+        (row.assignedToUserId === actor.userId || roleCanAssign(actor.role)),
+      canReleaseAssignment: row.assignedToUserId === row.currentUserId && row.assignedByUserId != null && row.assignedByUserId !== row.currentUserId && row.batchId != null,
     };
   }
 
   async list(actor: Actor, input: LeadScopeInput) {
     await this.requireReadAccess(actor);
     const query = normalizeLeadQuery(input);
-    if (query.scope === "mine" && !["operator", "manager", "admin"].includes(actor.role))
-      throw new ForbiddenException();
     const replacements = {
       ...leadScopeReplacements(actor, query),
       limit: query.limit + 1,
       cursorCreatedAt: query.cursor?.createdAt ?? null,
       cursorLeadId: query.cursor?.leadId ?? null,
+      offset: query.page === null ? 0 : (query.page - 1) * query.limit,
     };
     const cursorOperator = query.direction === "previous" ? ">" : "<";
     const order = query.direction === "previous" ? "ASC" : "DESC";
@@ -418,6 +420,20 @@ export class BusinessLeadService {
     return sequelize.transaction(
       { isolationLevel: Transaction.ISOLATION_LEVELS.REPEATABLE_READ, readOnly: true },
       async (transaction: SequelizeTransaction) => {
+        // Older cursors lost milliseconds when a Date was converted to a string.
+        // Recover the original timestamp from the anchor while it is still visible.
+        if (query.cursor && /\.000Z$/.test(query.cursor.createdAt)) {
+          const [anchor] = await sequelize.query<{ cursorCreatedAt: string }>(
+            `SELECT to_char(lead.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorCreatedAt"
+               FROM business_leads lead
+               JOIN result_sets result_set ON result_set.result_set_id = lead.result_set_id AND result_set.tenant_id = lead.tenant_id
+              WHERE ${leadScopePredicate()} AND lead.lead_id = CAST(:cursorLeadId AS uuid)
+                AND date_trunc('second', lead.created_at) = CAST(:cursorCreatedAt AS timestamptz)
+              LIMIT 1`,
+            { replacements, type: QueryTypes.SELECT, transaction },
+          );
+          if (anchor) replacements.cursorCreatedAt = anchor.cursorCreatedAt;
+        }
         const rows = await sequelize.query<Record<string, unknown>>(
           `SELECT lead.lead_id AS "leadId", lead.result_set_id AS "resultSetId", lead.tenant_id AS "tenantId",
               lead.tool_id AS "toolId", lead.source_row_ids AS "sourceRowIds", lead.company_name AS "companyName",
@@ -428,7 +444,7 @@ export class BusinessLeadService {
               lead.assignment_version AS "assignmentVersion",
               lead.assigned_to_user_id AS "assignedToUserId", assignee.username AS "assignedTo",
               lead.assigned_by_user_id AS "assignedByUserId", lead.assigned_at AS "assignedAt",
-              lead.created_at AS "createdAt", result_set.source_id AS "sourceId", result_set.batch_id AS "batchId",
+              lead.created_at AS "createdAt", to_char(lead.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorCreatedAt", result_set.source_id AS "sourceId", result_set.batch_id AS "batchId",
               result_set.reference_date AS "referenceDate",
               (result_set.batch_id IS NULL OR EXISTS (SELECT 1 FROM resource_tombstones archived
                 WHERE archived.tenant_id = result_set.tenant_id AND archived.resource_type = 'import'
@@ -472,25 +488,25 @@ export class BusinessLeadService {
         WHERE ${leadScopePredicate()}
           AND (:cursorCreatedAt IS NULL OR (lead.created_at, lead.lead_id) ${cursorOperator} (:cursorCreatedAt, CAST(:cursorLeadId AS uuid)))
         ORDER BY lead.created_at ${order}, lead.lead_id ${order}
-        LIMIT :limit`,
+        LIMIT :limit OFFSET :offset`,
           { replacements, type: QueryTypes.SELECT, transaction },
         );
         const hasMore = rows.length > query.limit;
         const pageRows = hasMore ? rows.slice(0, query.limit) : rows;
         if (query.direction === "previous") pageRows.reverse();
-        const items = pageRows.map((row) => this.mapLead(row));
+        const items = pageRows.map((row) => this.mapLead(row, actor));
 
         let nextCursor: string | null = null;
         let previousCursor: string | null = null;
         if (items.length) {
-          const first = items[0];
-          const last = items[items.length - 1];
+          const first = pageRows[0];
+          const last = pageRows[pageRows.length - 1];
           if (query.direction === "next") {
-            if (query.cursor) previousCursor = encodeLeadCursor(first.createdAt, String(first.id));
-            if (hasMore) nextCursor = encodeLeadCursor(last.createdAt, String(last.id));
+            if (query.cursor) previousCursor = encodeLeadCursor(String(first.cursorCreatedAt), String(first.leadId));
+            if (hasMore) nextCursor = encodeLeadCursor(String(last.cursorCreatedAt), String(last.leadId));
           } else {
-            if (hasMore) previousCursor = encodeLeadCursor(first.createdAt, String(first.id));
-            if (query.cursor) nextCursor = encodeLeadCursor(last.createdAt, String(last.id));
+            if (hasMore) previousCursor = encodeLeadCursor(String(first.cursorCreatedAt), String(first.leadId));
+            if (query.cursor) nextCursor = encodeLeadCursor(String(last.cursorCreatedAt), String(last.leadId));
           }
         }
 
@@ -501,6 +517,7 @@ export class BusinessLeadService {
                count(*) FILTER (WHERE ${leadScopePredicate("scope")})::int AS "scopeTotal",
                count(*) FILTER (WHERE ${leadScopePredicate("all")})::int AS "matchingTotal",
                count(*) FILTER (WHERE ${leadScopePredicate("all")} AND lead.contact_status = 'not_contacted')::int AS "notContacted",
+               count(*) FILTER (WHERE ${leadScopePredicate("all")} AND lead.contact_status = 'contacted')::int AS contacted,
                count(*) FILTER (WHERE ${leadScopePredicate("all")} AND lead.contact_status = 'offer_accepted')::int AS "offerAccepted",
                count(*) FILTER (WHERE ${leadScopePredicate("all")} AND lead.contact_status = 'not_interested')::int AS "notInterested",
                CURRENT_TIMESTAMP AS "checkedAt"
@@ -514,6 +531,7 @@ export class BusinessLeadService {
             matchingTotal: Number(aggregate?.matchingTotal ?? 0),
             byContactStatus: {
               not_contacted: Number(aggregate?.notContacted ?? 0),
+              contacted: Number(aggregate?.contacted ?? 0),
               offer_accepted: Number(aggregate?.offerAccepted ?? 0),
               not_interested: Number(aggregate?.notInterested ?? 0),
             },
@@ -531,8 +549,6 @@ export class BusinessLeadService {
     if (!uuidPattern.test(leadId)) throw new NotFoundException("Nie znaleziono wyniku firmy");
     const query = normalizeLeadQuery(input);
     const anchorScope = normalizeLeadQuery({ ...input, contactStatus: undefined, search: undefined });
-    if (query.scope === "mine" && !["operator", "manager", "admin"].includes(actor.role))
-      throw new ForbiddenException();
     const replacements = { ...leadScopeReplacements(actor, query), leadId };
     const anchorReplacements = { ...leadScopeReplacements(actor, anchorScope), leadId };
 
@@ -540,7 +556,7 @@ export class BusinessLeadService {
       { isolationLevel: Transaction.ISOLATION_LEVELS.REPEATABLE_READ, readOnly: true },
       async (transaction: SequelizeTransaction) => {
         const [anchor] = await sequelize.query<Record<string, unknown>>(
-          `SELECT lead.created_at AS "createdAt", lead.lead_id AS "leadId"
+          `SELECT to_char(lead.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "createdAt", lead.lead_id AS "leadId"
              FROM business_leads lead
              JOIN result_sets result_set ON result_set.result_set_id = lead.result_set_id AND result_set.tenant_id = lead.tenant_id
             WHERE lead.lead_id = :leadId AND ${leadScopePredicate("scope")}
@@ -550,7 +566,7 @@ export class BusinessLeadService {
         if (!anchor) throw new NotFoundException("Nie znaleziono firmy w bieżącym zakresie");
         const anchorValues = {
           ...replacements,
-          cursorCreatedAt: new Date(String(anchor.createdAt)).toISOString(),
+          cursorCreatedAt: String(anchor.createdAt),
           cursorLeadId: String(anchor.leadId),
         };
         const [previous] = await sequelize.query<Record<string, unknown>>(
@@ -639,8 +655,9 @@ export class BusinessLeadService {
       { replacements: { leadId, tenantId: actor.tenantId, toolId, userId: actor.userId }, type: QueryTypes.SELECT },
     );
     const row = rows[0];
-    if (!row) throw new NotFoundException("Nie znaleziono wyniku firmy");
-    const lead = this.mapLead(row);
+    if (!row || (!roleCanAssign(actor.role) && row.assignedToUserId !== actor.userId))
+      throw new NotFoundException("Nie znaleziono wyniku firmy");
+    const lead = this.mapLead(row, actor);
     if (lead.sourceImportId === null) {
       if (lead.assignedToUserId !== actor.userId) throw new NotFoundException("Nie znaleziono wyniku firmy");
       const saved = await LeadResultSnapshot.findAll({
@@ -702,6 +719,54 @@ export class BusinessLeadService {
     };
   }
 
+  async vehicleDetails(actor: Actor, leadId: string, runId: string) {
+    if (!uuidPattern.test(runId)) throw new NotFoundException("Nie znaleziono pojazdów z tego zadania");
+    const lead = await this.get(actor, leadId);
+    if (!lead.runs.includes(runId)) throw new NotFoundException("Nie znaleziono pojazdów z tego zadania");
+
+    const saved = await LeadResultSnapshot.findOne({
+      where: { tenantId: actor.tenantId, leadId, originalRunId: runId },
+    });
+    let referenceDate = lead.referenceDate;
+    let policies: Record<string, unknown>[];
+    if (saved) {
+      referenceDate = saved.referenceDate;
+      policies = saved.policies;
+    } else {
+      if (lead.sourceImportDeleted) throw new NotFoundException("Nie znaleziono zachowanych pojazdów");
+      const run = await AutomationRun.findByPk(runId);
+      if (!run) throw new NotFoundException("Nie znaleziono pojazdów z tego zadania");
+      referenceDate = run.referenceDate;
+      const records = await OcPolicyRecord.findAll({ where: { runId }, order: [["sourceOrdinal", "ASC"]] });
+      policies = records.map((policy) => ({
+        sourceOrdinal: policy.sourceOrdinal,
+        vehicleRegistration: policy.vehicleRegistration,
+        vehicleGroup: policy.vehicleGroup,
+        vehicleMake: policy.vehicleMake,
+        vehicleModel: policy.vehicleModel,
+        insurer: policy.insurer,
+        coverageFrom: policy.coverageFrom,
+        coverageTo: policy.coverageTo,
+      }));
+    }
+
+    const optionalText = (value: unknown) =>
+      typeof value === "string" && value.trim() ? sanitizePublicText(value.trim()) : null;
+    const items = policies.map((policy, index) => ({
+      sourceOrdinal: typeof policy.sourceOrdinal === "number" && Number.isSafeInteger(policy.sourceOrdinal)
+        ? policy.sourceOrdinal
+        : index + 1,
+      registration: optionalText(policy.vehicleRegistration),
+      group: optionalText(policy.vehicleGroup),
+      make: optionalText(policy.vehicleMake),
+      model: optionalText(policy.vehicleModel),
+      insurer: optionalText(policy.insurer),
+      coverageFrom: optionalText(policy.coverageFrom),
+      coverageTo: optionalText(policy.coverageTo),
+    }));
+    return { runId, referenceDate, policyCount: items.length, items };
+  }
+
   async exportWorkbook(actor: Actor, input: LeadScopeInput = {}) {
     if (
       !roleCanRead(actor.role) ||
@@ -721,8 +786,6 @@ export class BusinessLeadService {
     if (input.cursor !== undefined || input.direction !== undefined || input.limit !== undefined) {
       throw new BadRequestException("Eksport obejmuje pełny zakres filtrów i nie obsługuje paginacji");
     }
-    if (query.scope === "mine" && !["operator", "manager", "admin"].includes(actor.role))
-      throw new ForbiddenException();
     const rows = await sequelize.query<Record<string, unknown>>(
       `SELECT lead.company_name AS company, lead.nip, lead.regon, lead.address, lead.postal_code AS "postalCode", lead.city,
               lead.decision_maker_names AS "decisionMakers", lead.contact_data AS contacts,
@@ -879,17 +942,20 @@ export class BusinessLeadService {
 
   async recipients(actor: Actor) {
     await this.requireReadAccess(actor);
-    if (!roleCanAssign(actor.role)) throw new ForbiddenException("Tylko menedżer może przydzielać leady");
     const recipients = await sequelize.query<{ userId: string; username: string; role: string }>(
       `SELECT membership.user_id AS "userId", users.username, membership.role
          FROM tenant_memberships membership JOIN users ON users.user_id = membership.user_id
         WHERE membership.tenant_id = :tenantId AND membership.status = 'active' AND users.status = 'active'
-          AND membership.role IN ('operator', 'manager')
+          AND membership.user_id <> :userId
         ORDER BY membership.role, users.username, membership.user_id`,
-      { replacements: { tenantId: actor.tenantId }, type: QueryTypes.SELECT },
+      { replacements: { tenantId: actor.tenantId, userId: actor.userId }, type: QueryTypes.SELECT },
     );
+    const allowed = await Promise.all(recipients.map((item) => canAccessTool(
+      { tenantId: actor.tenantId, userId: item.userId, role: item.role as "operator" | "manager" | "admin" | "reviewer" | "auditor" },
+      toolId, "view_results",
+    )));
     return {
-      items: recipients.map((item) => ({
+      items: recipients.filter((_, index) => allowed[index]).map((item) => ({
         userId: item.userId,
         name: sanitizePublicText(item.username),
         role: item.role,
@@ -898,7 +964,6 @@ export class BusinessLeadService {
   }
 
   async allocate(actor: Actor, input: unknown) {
-    if (!roleCanAssign(actor.role)) throw new ForbiddenException("Tylko menedżer może przydzielać leady");
     await this.requireReadAccess(actor);
     if (!input || typeof input !== "object" || Array.isArray(input))
       throw new BadRequestException("Nieprawidłowe przydzielenie leadów");
@@ -922,6 +987,7 @@ export class BusinessLeadService {
     ) {
       throw new BadRequestException("Wprowadź odbiorcę, liczbę leadów i klucz przydziału");
     }
+    if (recipientUserId === actor.userId) throw new BadRequestException("Wybierz inną osobę jako odbiorcę");
     const requestHash = hash({ recipientUserId, count, resultSetId, toolId });
     const now = new Date();
     return sequelize.transaction(async (transaction) => {
@@ -951,7 +1017,6 @@ export class BusinessLeadService {
           tenantId: actor.tenantId,
           userId: recipientUserId,
           status: "active",
-          role: { [Op.in]: ["operator", "manager"] },
         },
         transaction,
         lock: transaction.LOCK.SHARE,
@@ -959,8 +1024,10 @@ export class BusinessLeadService {
       const recipientAccount = recipient
         ? await User.findOne({ where: { userId: recipientUserId, status: "active" }, transaction })
         : null;
-      if (!recipient || !recipientAccount)
-        throw new BadRequestException("Odbiorca nie ma aktywnego konta pracownika lub menedżera");
+      if (!recipient || !recipientAccount || !(await canAccessTool(
+        { tenantId: actor.tenantId, userId: recipientUserId, role: recipient.role as "operator" | "manager" | "admin" | "reviewer" | "auditor" },
+        toolId, "view_results",
+      ))) throw new BadRequestException("Odbiorca nie ma aktywnego konta z dostępem do wyników OC");
       const rows = await sequelize.query<{ leadId: string }>(
         `SELECT lead.lead_id AS "leadId"
            FROM business_leads lead
@@ -969,7 +1036,7 @@ export class BusinessLeadService {
           ORDER BY lead.created_at ASC, lead.lead_id ASC
           LIMIT :count FOR UPDATE OF lead SKIP LOCKED`,
         {
-          replacements: { tenantId: actor.tenantId, toolId, resultSetId, count },
+          replacements: { tenantId: actor.tenantId, userId: actor.userId, toolId, resultSetId, count },
           type: QueryTypes.SELECT,
           transaction,
         },
@@ -989,7 +1056,7 @@ export class BusinessLeadService {
           assignmentVersion: sequelize.literal("assignment_version + 1"),
           updatedAt: now,
         },
-        { where: { leadId: { [Op.in]: leadIds }, tenantId: actor.tenantId, assignedToUserId: null }, transaction },
+        { where: { leadId: { [Op.in]: leadIds }, tenantId: actor.tenantId, assignedToUserId: actor.userId }, transaction },
       );
       if (updated !== count)
         throw new ConflictException({
@@ -1028,8 +1095,6 @@ export class BusinessLeadService {
   }
 
   async allocationSummary(actor: Actor, resultSetIdInput?: string) {
-    if (!roleCanAssign(actor.role))
-      throw new ForbiddenException("Tylko menedżer lub administrator może przydzielać leady");
     await this.requireReadAccess(actor);
     const resultSetId = resultSetIdInput || null;
     if (resultSetId !== null && !uuidPattern.test(resultSetId))
@@ -1039,7 +1104,7 @@ export class BusinessLeadService {
          FROM business_leads lead
          JOIN result_sets result_set ON result_set.result_set_id = lead.result_set_id AND result_set.tenant_id = lead.tenant_id
         WHERE ${allocationCandidateWhere()}`,
-      { replacements: { tenantId: actor.tenantId, toolId, resultSetId }, type: QueryTypes.SELECT },
+      { replacements: { tenantId: actor.tenantId, userId: actor.userId, toolId, resultSetId }, type: QueryTypes.SELECT },
     );
     return {
       availableCount: Number(rows[0]?.availableCount ?? 0),
@@ -1069,8 +1134,8 @@ export class BusinessLeadService {
         transaction,
         lock: transaction.LOCK.UPDATE,
       });
-      if (!lead || lead.assignedToUserId !== actor.userId)
-        throw new NotFoundException("Nie znaleziono przydzielonego wyniku");
+      if (!lead || (lead.assignedToUserId !== actor.userId && !roleCanAssign(actor.role)))
+        throw new NotFoundException("Nie znaleziono wyniku dostępnego do edycji");
       const resultSet = await ResultSet.findOne({
         where: { resultSetId: lead.resultSetId, tenantId: actor.tenantId },
         transaction,
@@ -1139,9 +1204,12 @@ export class BusinessLeadService {
       ) {
         throw new NotFoundException("Nie znaleziono przydzielonego wyniku");
       }
-      lead.assignedToUserId = null;
-      lead.assignedByUserId = null;
-      lead.assignedAt = null;
+      if (!resultSet.batchId || !lead.assignedByUserId || lead.assignedByUserId === actor.userId)
+        throw new ConflictException("Tego przydziału nie można zwrócić. Przekaż lead wybranej osobie.");
+      const previousOwner = lead.assignedByUserId;
+      lead.assignedToUserId = previousOwner;
+      lead.assignedByUserId = actor.userId;
+      lead.assignedAt = new Date();
       lead.assignmentVersion += 1;
       lead.updatedAt = new Date();
       await lead.save({ transaction });
@@ -1157,7 +1225,7 @@ export class BusinessLeadService {
         },
         transaction,
       );
-      return { leadId, assignedToUserId: null, assignmentVersion: lead.assignmentVersion };
+      return { leadId, assignedToUserId: lead.assignedToUserId, assignmentVersion: lead.assignmentVersion };
     });
   }
 }

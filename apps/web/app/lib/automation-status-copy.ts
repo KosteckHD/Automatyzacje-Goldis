@@ -10,7 +10,8 @@ export function automationStatusMessage(
   if (status === "unknown" || !health) return message || "Nie udało się sprawdzić dostępności. Spróbuj ponownie.";
   if (health.automationReady) return "Możesz rozpocząć sprawdzanie OC. Portal może poprosić o logowanie lub kod SMS.";
   if (!health.servicesReady) return "Możesz przygotować plik i dane. Usługi sprawdzania są chwilowo niedostępne.";
-  if (health.worker !== "online") return "Możesz przygotować plik i dane. Usługa sprawdzania chwilowo nie odpowiada.";
+  if (health.worker !== "online" && health.profileConflict) return "Możesz przygotować plik i dane. Sprawdzanie OC jest zatrzymane, ponieważ profil przeglądarki jest zajęty. Sprawdź stan oczekujących zadań i skontaktuj się z administratorem.";
+  if (health.worker !== "online") return "Możesz przygotować plik i dane. Usługa sprawdzania chwilowo nie odpowiada. Skontaktuj się z administratorem.";
   if (health.portalMode === "off") return "Możesz przygotować plik i dane. Sprawdzanie OC jest chwilowo wyłączone.";
   if (health.portalConfig !== "valid") return "Możesz przygotować plik i dane. Konfiguracja sprawdzania wymaga uzupełnienia.";
   return "Możesz przygotować plik i dane. Sprawdzanie OC jest chwilowo niedostępne.";

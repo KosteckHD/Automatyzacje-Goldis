@@ -1,0 +1,33 @@
+.gold-toolbar { height: 66px; padding: 0 42px; display: flex; align-items: center; justify-content: flex-end; gap: 18px; background: #fff; border-bottom: 1px solid #ddd8ce; }
+.gold-avatar { width: 34px; height: 34px; display: grid; place-items: center; border: 1px solid #ddd8ce; border-radius: 50%; font-weight: 700; }
+.gold-notifications { position: relative; }
+.gold-bell { min-height: 44px; display: flex; align-items: center; gap: 8px; border: 0; background: transparent; color: #25231e; font: inherit; font-weight: 700; cursor: pointer; }
+.gold-bell svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.gold-bell b { padding: 3px 7px; border-radius: 12px; background: #f1e6cb; color: #644714; font-size: 12px; }
+.gold-notification-panel { position: absolute; z-index: 30; right: 0; top: 48px; width: min(400px, calc(100vw - 24px)); background: #fff; border: 1px solid #d5d0c7; border-radius: 10px; box-shadow: 0 8px 24px #0002; }
+.gold-notification-panel h2 { margin: 0; padding: 16px; font-size: 19px; border-bottom: 1px solid #e6e2d9; }
+.gold-notification-scroll { max-height: min(420px, calc(100vh - 190px)); overflow-y: auto; overscroll-behavior: contain; }
+.gold-notification-scroll > p { padding: 16px; }
+.gold-notification-scroll article { padding: 14px 16px; border-bottom: 1px solid #e6e2d9; }
+.gold-notification-scroll article.unread { background: #fbf5e7; }
+.gold-notification-scroll article p { margin: 5px 0; line-height: 1.4; }
+.gold-notification-scroll time { color: #5f5b52; font-size: 13px; }
+.gold-notification-scroll article div { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 8px; }
+.gold-notification-scroll article a, .gold-notification-scroll article button { padding: 0; border: 0; background: none; color: #704c0d; font: inherit; font-size: 14px; font-weight: 700; cursor: pointer; }
+.gold-notification-footer { display: block; padding: 14px 16px; font-weight: 700; }
+.gold-toolbar a { color: inherit; text-decoration: none; }
+.gold-toolbar a:focus-visible, .gold-toolbar button:focus-visible { outline: 2px solid #835f20; outline-offset: 2px; }
+@media (max-width: 700px) { .gold-toolbar { padding-inline: 18px; } .gold-bell span { display: none; } }
+
+.gold-toolbar { position: relative; }
+ .gold-account { position: relative; }
+.gold-account-trigger { display: flex; min-height: 44px; align-items: center; gap: 9px; padding: 0 4px; border: 0; border-radius: 6px; background: transparent; color: #25231e; font: inherit; font-size: .85rem; font-weight: 700; cursor: pointer; }
+.gold-account-trigger:hover { color: #755319; }
+.gold-account-name { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gold-account-chevron { width: 16px; height: 16px; }
+.gold-account-menu { position: absolute; z-index: 31; top: calc(100% + 8px); right: 0; width: 200px; padding: 6px; border: 1px solid #d5d0c7; border-radius: 10px; background: #fff; box-shadow: 0 8px 24px #0002; }
+.gold-account-menu a, .gold-account-menu button { display: flex; width: 100%; min-height: 44px; align-items: center; padding: 0 12px; border: 0; border-radius: 5px; background: transparent; color: #25231e; font: inherit; font-size: .85rem; font-weight: 600; text-align: left; text-decoration: none; cursor: pointer; }
+.gold-account-menu a:hover, .gold-account-menu button:hover:not(:disabled) { background: #f7f3e9; color: #755319; }
+.gold-account-menu button:disabled { opacity: .65; cursor: wait; }
+.gold-account-menu p { margin: 4px 8px 8px; color: #842c24; font-size: .8rem; }
+@media (max-width: 700px) { .gold-toolbar { gap: 10px; } .gold-account-name, .gold-account-chevron { display: none; } }

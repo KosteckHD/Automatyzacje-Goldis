@@ -49,6 +49,7 @@ async function main() {
     await waitForServer(baseUrl, server);
     browser = await chromium.launch({ headless: true });
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, timezoneId: "UTC" });
+    page.setDefaultTimeout(8000);
     activePage = page;
     const pageErrors = [];
     const apiRequests = [];
@@ -88,7 +89,8 @@ async function main() {
       }
       else if (path === "/api/history/runs") {
         listRequests.push({ type: "runs", query: url.searchParams.toString() });
-        body = { items: [], nextCursor: null };
+        body = { items: [{ id: runId, batchId, rowNumber: 18001, toolId, status: "failed", referenceDate: "2026-10-05", errorCode: "SYNTHETIC_ENGINE_ERROR",
+          createdAt: "2026-10-05T12:00:00.000Z" }], nextCursor: null };
       }
       else if (path === "/api/history/results") {
         listRequests.push({ type: "results", query: url.searchParams.toString() });
@@ -146,7 +148,7 @@ async function main() {
     await page.goto(baseUrl);
     await page.waitForURL("**/dashboard");
     await page.getByRole("heading", { name: "Przegląd" }).waitFor({ state: "visible" });
-    const dashboardOperation = page.locator(`a[href*="resultSetId=${resultSetId}"]`);
+    const dashboardOperation = page.getByRole("link", { name: "Otwórz wyniki" });
     await dashboardOperation.waitFor({ state: "visible" });
     assert.match(await dashboardOperation.getAttribute("href"), new RegExp(`/tools/oc-policy-verification\\?resultSetId=${resultSetId}\\&step=results`));
     await dashboardOperation.click();
@@ -160,7 +162,7 @@ async function main() {
     await page.getByLabel("Stan danych").selectOption("needs_review");
     await page.getByRole("button", { name: "Zastosuj filtry" }).click();
     await page.waitForFunction(() => new URLSearchParams(location.search).get("dataState") === "needs_review");
-    await page.getByText("2 do przeglądu").waitFor({ state: "visible" });
+    await page.getByText(/2 pozycje do przeglądu/).waitFor({ state: "visible" });
     assert.ok(listRequests.some((entry) => entry.type === "imports" && entry.query.includes("dataState=needs_review")));
 
     await page.getByRole("button", { name: "Następna strona" }).click();
@@ -207,7 +209,10 @@ async function main() {
     assert.deepEqual(pageErrors, [], "brak błędów JavaScript w katalogu i historiach");
 
     await page.goto(`${baseUrl}/runs`);
-    await page.getByRole("heading", { name: "Przebiegi" }).waitFor({ state: "visible" });
+    await page.getByRole("heading", { name: "Zadania firmowe" }).waitFor({ state: "visible" });
+    assert.equal(await page.getByText("SYNTHETIC_ENGINE_ERROR", { exact: true }).count(), 0, "technical failure code is collapsed in the history row");
+    await page.getByText("Szczegóły techniczne", { exact: true }).click();
+    await page.getByText("SYNTHETIC_ENGINE_ERROR", { exact: true }).waitFor({ state: "visible" });
     await page.setViewportSize({ width: 375, height: 812 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "historia nie przewija poziomo przy 375 px");
     mkdirSync(screenshotDir, { recursive: true });

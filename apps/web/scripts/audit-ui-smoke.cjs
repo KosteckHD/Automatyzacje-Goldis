@@ -52,6 +52,7 @@ async function main() {
       const url = new URL(request.url());
       let body = {};
       if (url.pathname === "/api/auth/me") body = { role, username: `${role}.demo`, csrfToken: "synthetic-audit-csrf-token", mustChangePassword: false, tools: [] };
+      else if (url.pathname.startsWith("/api/review/")) body = { items: [], nextCursor: null };
       else if (url.pathname === "/api/dashboard") body = { role: "operator", tools: [], metrics: { operations: { total: 0, active: 0, attention: 0, completed: 0 },
         myLeads: { total: 0, notContacted: 0, accepted: 0, notInterested: 0 }, team: null }, operations: [], actionRequired: [], unreadNotifications: 0 };
       else if (url.pathname === "/api/audit/events") {
@@ -68,6 +69,8 @@ async function main() {
     await page.getByRole("link", { name: "Dziennik aktywności", exact: true }).waitFor({ state: "visible" });
     await page.getByRole("link", { name: "Dziennik aktywności", exact: true }).click();
     await page.getByRole("heading", { name: "Dziennik audytu" }).waitFor({ state: "visible" });
+    await page.getByRole("heading", { name: "Utworzono zadanie" }).waitFor({ state: "visible" });
+    await page.getByText("Szczegóły techniczne", { exact: true }).click();
     await page.locator(".audit-event-main code").filter({ hasText: "run.created" }).waitFor({ state: "visible" });
     assert.equal(await page.getByLabel("Czynność").locator("option[value='user.created']").count(), 0, "reviewer nie dostaje filtrów administracyjnych");
     assert.equal(await page.getByLabel("Aktor ID").count(), 0, "reviewer nie dostaje filtra aktora");
@@ -93,9 +96,9 @@ async function main() {
 
     await page.getByRole("button", { name: "Starsze" }).click();
     await page.waitForFunction(() => new URLSearchParams(location.search).has("cursor"));
-    await page.locator(".audit-event-main code").filter({ hasText: "import.created" }).waitFor({ state: "visible" });
+    await page.getByRole("heading", { name: "Dodano import" }).waitFor({ state: "visible" });
     await page.goBack();
-    await page.locator(".audit-event-main code").filter({ hasText: "run.created" }).waitFor({ state: "visible" });
+    await page.getByRole("heading", { name: "Utworzono zadanie" }).waitFor({ state: "visible" });
     await page.waitForFunction(() => !new URLSearchParams(location.search).has("cursor"));
 
     role = "auditor";
@@ -109,8 +112,9 @@ async function main() {
     assert.equal(await page.getByRole("link", { name: "Importy", exact: true }).count(), 0, "auditor nie widzi historii operacyjnych w menu");
 
     await page.setViewportSize({ width: 375, height: 812 });
+    assert.equal(await page.locator(".audit-event").first().evaluate((element) => getComputedStyle(element).backgroundImage), "none", "zdarzenie audytu nie ma ciemnego gradientu pod tekstem");
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "dziennik nie przewija poziomo przy 375 px");
-    const screenshotDir = resolve(__dirname, "../../../docs/design/goldis/implemented");
+    const screenshotDir = process.env.GOLDIS_UI_SMOKE_SCREENSHOT_DIR || resolve(__dirname, "../../../docs/design/goldis/implemented");
     mkdirSync(screenshotDir, { recursive: true });
     await page.screenshot({ path: resolve(screenshotDir, "audit-mobile.png"), fullPage: true, animations: "disabled" });
 
@@ -130,7 +134,7 @@ async function main() {
     console.log("AUDIT_UI_SMOKE_PASS navigationRoles=true reviewerFilters=true warsawDateRange=true cursorPagination=true browserBack=true auditorFilters=true operatorDenied=true responsive375=true noExternalRequests=true screenshots=true");
   } catch (error) {
     if (activePage) {
-      const screenshotDir = resolve(__dirname, "../../../docs/design/goldis/implemented");
+      const screenshotDir = process.env.GOLDIS_UI_SMOKE_SCREENSHOT_DIR || resolve(__dirname, "../../../docs/design/goldis/implemented");
       mkdirSync(screenshotDir, { recursive: true });
       await activePage.screenshot({ path: resolve(screenshotDir, "audit-failure.png"), fullPage: true }).catch(() => undefined);
       console.error("AUDIT_UI_SMOKE_DEBUG", JSON.stringify({ url: activePage.url(), body: await activePage.locator("body").innerText().catch(() => "unavailable") }));

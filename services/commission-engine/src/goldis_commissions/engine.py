@@ -346,6 +346,51 @@ def select_rule(row, policy, policy_rows):
         if risk=='PZU DORADCA, PZU FIRMA' or code=='PZU DORADCA': return 'PZU_SME'+suffix,''
     return None,'Brak jednoznacznego mapowania produktu/ryzyka do tabeli.'
 
+
+def pzu_2026_override(row, policy, rule_id, reason):
+    """User-approved trial rates for the inspected CRM issue-date window and OFWCA.
+
+    Rates outside this limited evidence window continue to come from the pinned
+    dictionary. Corrections and ambiguous matches remain unresolved.
+    """
+    if (row.get('insurer') != 'PZU' or row.get('source_type') != 'ASF'
+            or row.get('agent') != 'Maciek'
+            or not '2026-06-01' <= policy.get('issued', '') <= '2026-09-30'):
+        return None
+    income = rate_decimal(row.get('inkaso'))
+    if (income is None or income <= 0 or 'KOREKT' in norm(row.get('note', ''))
+            or 'ZWROT' in norm(row.get('type', ''))):
+        return None
+    package_reason = 'Możliwy pakiet PZU: trzeba rozstrzygnąć tabelę OC+AC+NNW.'
+    if not rule_id and reason != package_reason:
+        return None
+    code = norm(row.get('risk_code', ''))
+    risk = norm(row.get('risk_name') or row.get('risk_code', ''))
+    group = norm(row.get('group', ''))
+    sale = norm(row.get('type', ''))
+    explicit_package = bool(re.search(r'\bPAKIET\b', group + ' ' + sale))
+    if re.search(r'\bBEZ\s+PAKIET(?:U)?\b', group + ' ' + sale):
+        explicit_package = False
+    if code == 'PZU AUTO OC':
+        name, rate = ('OC_PAKIET', 15) if explicit_package else ('OC', 10)
+    elif code == 'PZU AUTO AC':
+        name, rate = ('AC_PAKIET', 15) if explicit_package else ('AC', 15)
+    elif rule_id and risk in {
+        'PZU DOM ASSISTANCE', 'PZU DOM NIERUCHOMOSCI', 'PZU DOM RUCHOMOSCI POZOSTALE',
+        'PZU DOM OC', 'PZU DOM OCHRONA PRAWNA',
+    }:
+        name, rate = 'DOM', 25
+    elif rule_id and risk == 'PZU DORADCA, PZU FIRMA':
+        name, rate = 'DORADCA_FIRMA', 25
+    else:
+        return None
+    identifier = f'PZU_TEST_202606_202609_{name}'
+    return identifier, {
+        'rate': rate, 'label': f'PZU {name.replace("_", " ")}',
+        'sheet': 'Reguła zatwierdzona', 'cell': identifier,
+        'owner': 'Maciek', 'origin': 'approved_pzu_trial_2026',
+    }
+
 def run(args):
     base=Path(args.source); out=Path(args.output)
     if (out/'wyniki.json').exists():
@@ -476,13 +521,25 @@ def run(args):
             for row in matches:
                 rid,reason=select_rule(row,policy,matches)
                 if client_resolver:rid,reason=client_resolver.resolve(row,policy,matches,rid,reason)
+                # Do not replace a dictionary entry that is missing or malformed.
+                if rid and rid not in preset['rules']:
+                    reason=f'Brak wymaganej stawki {rid} w wybranej wersji presetu.';rid=None
+                override = pzu_2026_override(row, policy, rid, reason)
+                if override:
+                    rid, approved_rule = override
+                    if rid in preset['rules'] and preset['rules'][rid] != approved_rule:
+                        raise ValueError('Konflikt identyfikatora reguły PZU.')
+                    preset['rules'][rid] = approved_rule
+                    reason = ''
                 rule=preset['rules'].get(rid)
                 if rid and not rule:
                     reason=f'Brak wymaganej stawki {rid} w wybranej wersji presetu.';rid=None
                 row={**row,'rule_id':rid or ''}
                 if rule and rate_decimal(row['rate']) is not None:
                     state=rate_status(row['rate'],rule['rate']);policy['checked_rows']+=1
-                    msg='Porównano procent z tabelą; zastosowano aktualną wersję do całego badanego okresu.'
+                    msg=('Porównano z zatwierdzoną próbną regułą PZU dla Maćka i dat wystawienia CRM 01.06–30.09.2026.'
+                         if rule.get('origin') == 'approved_pzu_trial_2026'
+                         else 'Porównano procent z tabelą; zastosowano aktualną wersję do całego badanego okresu.')
                     rec=item(state,msg,row,rule)
                     if state=='BLEDNY_PROCENT':issues.append(rec);policy['wrong_rows']+=1
                 else:
@@ -518,6 +575,8 @@ def run(args):
         'unverified_rate_rows':sum(p['unchecked_rows'] for p in summaries),
         'report_records':len(records),'duplicate_files':sum(bool(f.get('duplicate_of')) for f in manifest)}
     if confirmed: assumptions.append('Roboczo przyjęte uproszczenia numerów: '+', '.join(sorted(confirmed))+'. Nie oznacza to ustalenia znaczenia prefiksów ani sufiksów.')
+    if any(rule.get('origin') == 'approved_pzu_trial_2026' for rule in preset['rules'].values()):
+        assumptions.append('Dla Maćka i dat wystawienia CRM 01.06–30.09.2026 użyto zatwierdzonych próbnie stawek PZU: OC 10% lub 15% przy jawnym pakiecie, AC 15%, wskazane ryzyka Dom oraz Doradca/Firma 25%. Pozostałe stawki pochodzą ze słownika; zwroty i korekty pozostają bez oceny.')
     if client_resolver:
         assumptions.append('Użyto uzupełnionego słownika klienta z 05.11.2026. Brak oferowania / nierozpoznany kod nie usuwa faktycznych rozliczeń z audytu. Tylko jednoznaczne „za to nie ma prowizji” oznacza 0%.')
     data={'start':args.start,'end':args.end,'summary':summary,'preset_version':preset['version'],

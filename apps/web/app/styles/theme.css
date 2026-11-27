@@ -59,8 +59,9 @@ button:disabled { opacity: .58; cursor: not-allowed; }
 .goldis-logo img { position: absolute; display: block; max-width: none; object-fit: fill; }
 .goldis-logo--sidebar { width: 200px; height: 145px; }
 .goldis-logo--sidebar img { width: 230px; height: 231px; left: -15px; top: -30px; }
-.goldis-logo--login { width: min(390px, 100%); height: 280px; }
-.goldis-logo--login img { width: 450px; height: 452px; left: -30px; top: -105px; }
+.goldis-logo--login { width: min(280px, 100%); aspect-ratio: 7 / 6; background: transparent; }
+/* Center the artwork within the frame by trimming the source image's empty margins. */
+.goldis-logo--login img { width: 139%; height: auto; left: -23%; top: -37%; filter: url("#goldis-login-logo-transparency"); }
 .goldis-logo--header { width: 140px; height: 110px; }
 .goldis-logo--header img { width: 180px; height: 181px; left: -20px; top: -37px; }
 .sidebar nav { display: grid; gap: 5px; }
@@ -178,13 +179,12 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--color-gold); }
 .manual-data-form { border-top-color: #66532e; }
 
 /* Login and SMS modal */
-.login-shell { min-height: 100svh; grid-template-columns: minmax(0, 1.1fr) minmax(380px, .9fr); background: #0b0b10; }
-.login-intro { min-width: 0; border-right: 1px solid #323037; background: #101015; color: var(--color-text); padding: clamp(32px, 6vw, 96px); }
-.login-intro .goldis-logo { margin-bottom: 18px; background: transparent; }
-.login-intro .goldis-logo img { mix-blend-mode: lighten; }
+.login-shell { min-height: 100svh; grid-template-columns: minmax(0, 42fr) minmax(380px, 58fr); background: #0b0b10; }
+.login-intro { min-width: 0; align-items: center; background: #000; color: #fff; padding: clamp(24px, 4vw, 64px); }
+.login-intro-content { display: grid; gap: 24px; width: min(100%, 360px); }
 .login-intro .eyebrow { color: var(--color-gold); }
-.login-intro h1 { max-width: 580px; font-family: var(--font-body), Arial, sans-serif; font-size: clamp(2.3rem, 3.7vw, 3.6rem); font-weight: 700; line-height: 1.12; letter-spacing: -.025em; }
-.login-intro>p:not(.eyebrow) { max-width: 540px; color: #bdb9b0; font-size: 1.05rem; line-height: 1.6; }
+.login-intro h1 { color: inherit; font-family: var(--font-body), Arial, sans-serif; font-size: clamp(2.25rem, 2.6vw, 2.5rem); font-weight: 700; line-height: 1.12; letter-spacing: -.025em; text-wrap: balance; }
+.login-intro-copy p { margin: 12px 0 0; font-size: 1rem; line-height: 1.6; }
 .login-rail { gap: 12px 21px; color: var(--color-text-muted); font-family: var(--font-data), Consolas, monospace; }
 .login-card { width: min(450px, calc(100% - 48px)); border: 1px solid #3f3c42; border-radius: 12px; background: #15151b; padding: clamp(28px, 3.5vw, 44px); box-shadow: 0 16px 48px #0003; }
 .login-card h2 { margin-bottom: 25px; font-size: 2rem; }
@@ -222,9 +222,16 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--color-gold); }
 .admin-hero h1 { font-size: clamp(2.7rem, 4vw, 4.7rem); }
 .admin-hero h1 em, .account-content>h1 em { color: var(--color-gold-hover); }
 .admin-hero>div:first-child>p:last-child { color: var(--color-text-muted); }
-.admin-hero-mark { border: 0; border-radius: 0; background: transparent; box-shadow: none; transform: none; }
-.admin-hero-mark .goldis-logo { width: 160px; height: 130px; }
-.admin-hero-mark .goldis-logo img { width: 210px; height: 211px; left: -25px; top: -41px; }
+.admin-hero { gap: clamp(28px, 5vw, 72px); padding: clamp(28px, 3vw, 44px); }
+.admin-hero > div:first-child { position: relative; z-index: 1; flex: 1 1 auto; max-width: 760px; }
+.admin-hero h1 { text-wrap: balance; }
+.admin-hero-mark { position: relative; z-index: 1; display: flex; width: 240px; height: auto; min-height: 148px; flex: 0 0 240px; flex-direction: column; align-items: center; justify-content: center; gap: 1px; margin: 0; padding: 8px 0 8px 30px; border: 0; border-left: 1px solid var(--color-border); border-radius: 0; background: transparent; box-shadow: none; transform: none; }
+.admin-hero-umbrella { width: 68px; height: 54px; color: var(--color-gold-hover); }
+.admin-hero-mark .admin-hero-wordmark { color: var(--color-text); font: italic 500 2.75rem/.95 var(--font-display), Georgia, serif; letter-spacing: -.04em; }
+.admin-hero-brand-label { margin-top: 5px; color: var(--color-gold-hover); font-size: .61rem; font-weight: 750; letter-spacing: .2em; }
+@media (max-width: 820px) {
+  .admin-hero-mark { display: none; }
+}
 .admin-alert, .admin-notice { padding: 12px 15px; }
 .admin-notice { border-color: #526c57; border-left-color: var(--color-success); background: #141b16; color: var(--color-success); }
 .admin-kpis article, .admin-report-kpis article { border-color: var(--color-border); border-radius: var(--radius-card); background: var(--color-surface); }
@@ -344,12 +351,13 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--color-gold); }
   .topbar { padding: 0 24px; }
   .content { padding: 30px 24px 62px; }
   .workspace-grid { grid-template-columns: 1fr; }
-  .login-shell { grid-template-columns: 1fr; }
-  .login-intro { min-height: 330px; padding: 32px; }
-  .login-intro .goldis-logo { margin-bottom: 5px; }
-  .login-intro h1 { max-width: 680px; font-size: clamp(2.5rem, 6vw, 4rem); }
+  .login-shell { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  .login-intro { min-height: 0; padding: 24px 32px; }
+  .login-intro-content { grid-template-columns: auto minmax(0, 1fr); align-items: center; width: min(100%, 560px); }
+  .goldis-logo--login { width: 160px; }
+  .login-intro h1 { font-size: 2rem; }
   .login-rail { margin-top: 20px; }
-  .login-card { margin: 30px auto; }
+  .login-card { align-self: start; margin: 30px auto; }
   .rb-goldis-stepper { margin: 27px 0; }
 }
 @media (max-width: 680px) {
@@ -378,11 +386,11 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--color-gold); }
   .metrics div { padding: 13px 9px; }
   .metrics strong { font-size: 1.3rem; }
   .metrics span { font-size: .7rem; }
-  .login-intro { min-height: 0; padding: 16px 20px 18px; }
-  .goldis-logo--login { width: 176px; height: 130px; }
-  .goldis-logo--login img { width: 206px; height: 207px; left: -15px; top: -48px; }
-  .login-intro h1 { font-size: 2rem; }
-  .login-intro>p:not(.eyebrow), .login-rail { display: none; }
+  .login-intro { padding: 20px; }
+  .login-intro-content { gap: 16px; width: min(100%, 340px); }
+  .goldis-logo--login { width: 112px; }
+  .login-intro h1 { font-size: 1.5rem; }
+  .login-intro-copy p, .login-rail { display: none; }
   .login-card { width: min(420px, calc(100% - 30px)); margin: 14px auto 28px; padding: 22px; }
   .admin-hero { padding: 23px 20px; }
   .admin-hero-mark { display: none; }

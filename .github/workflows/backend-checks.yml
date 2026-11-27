@@ -79,3 +79,28 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e:fixture
+      - run: PLAYWRIGHT_INTEGRATION=1 node --test --test-name-pattern="pozostawione Chromium|po awarii procesu" apps/worker/dist/infrastructure/browser/browser.spec.js
+      - run: npm run test:oc-workspace-ui-smoke -w @goldis/web
+
+  automation-flow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GOLDIS_TEST_DB_MODES: users,tenant-scope
+      GOLDIS_E2E_ARTIFACT_DIR: ${{ github.workspace }}/test-artifacts/automation
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: pwsh -NoProfile -File scripts/Test-GoldisDatabase.ps1 -Automation
+      - run: node --test apps/api/dist/infrastructure/http/public-output.spec.js
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: automation-failure
+          path: test-artifacts/automation/
+          if-no-files-found: ignore

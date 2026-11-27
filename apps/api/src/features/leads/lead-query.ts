@@ -1,6 +1,6 @@
 import { BadRequestException } from "@nestjs/common";
 
-export const CONTACT_STATUSES = ["not_contacted", "offer_accepted", "not_interested"] as const;
+export const CONTACT_STATUSES = ["not_contacted", "contacted", "offer_accepted", "not_interested"] as const;
 export type ContactStatusFilter = (typeof CONTACT_STATUSES)[number];
 export type LeadScopeName = "mine" | "pool";
 export type LeadCursor = Readonly<{ createdAt: string; leadId: string }>;
@@ -13,6 +13,7 @@ export type LeadScopeInput = Readonly<{
   query?: unknown;
   limit?: unknown;
   cursor?: unknown;
+  page?: unknown;
   direction?: unknown;
   includeSummary?: unknown;
 }>;
@@ -24,6 +25,7 @@ export type NormalizedLeadQuery = Readonly<{
   search: string;
   limit: number;
   cursor: LeadCursor | null;
+  page: number | null;
   direction: "next" | "previous";
   includeSummary: boolean;
 }>;
@@ -47,14 +49,16 @@ function parseCursor(value: string | undefined): LeadCursor | null {
       !UUID_PATTERN.test(decoded.leadId)
     )
       throw new Error();
-    return { createdAt: new Date(decoded.createdAt).toISOString(), leadId: decoded.leadId };
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3,6}Z$/.test(decoded.createdAt)) throw new Error();
+    return { createdAt: decoded.createdAt, leadId: decoded.leadId };
   } catch {
     throw new BadRequestException("Nieprawidłowy kursor listy wyników");
   }
 }
 
 export function encodeLeadCursor(createdAt: Date | string, leadId: string): string {
-  return Buffer.from(JSON.stringify({ createdAt: new Date(createdAt).toISOString(), leadId }), "utf8").toString(
+  const timestamp = typeof createdAt === "string" ? createdAt : createdAt.toISOString();
+  return Buffer.from(JSON.stringify({ createdAt: timestamp, leadId }), "utf8").toString(
     "base64url",
   );
 }
@@ -84,6 +88,11 @@ export function normalizeLeadQuery(input: LeadScopeInput): NormalizedLeadQuery {
   }
 
   const cursor = parseCursor(optionalScalar(input.cursor, "cursor"));
+  const rawPage = optionalScalar(input.page, "page");
+  const page = rawPage === undefined ? null : Number(rawPage);
+  if (page !== null && (!/^\d+$/.test(rawPage!) || !Number.isSafeInteger(page) || page < 1 || page > 1000000 || cursor)) {
+    throw new BadRequestException("Nieprawidłowy numer strony");
+  }
   const rawDirection = optionalScalar(input.direction, "direction") ?? "next";
   if (rawDirection !== "next" && rawDirection !== "previous") {
     throw new BadRequestException("Nieprawidłowy kierunek stronicowania");
@@ -104,6 +113,7 @@ export function normalizeLeadQuery(input: LeadScopeInput): NormalizedLeadQuery {
     search,
     limit,
     cursor,
+    page,
     direction: rawDirection,
     includeSummary: rawSummary === "1",
   };
@@ -122,7 +132,7 @@ export function leadScopePredicate(filters: "scope" | "all" = "all"): string {
       WHERE saved.lead_id = lead.lead_id AND saved.tenant_id = lead.tenant_id
         AND saved.source_owner_user_id <> lead.assigned_to_user_id
     )))
-    AND (:scopeMine = FALSE OR lead.assigned_to_user_id = :userId)
+    AND ((:scopeMine = FALSE AND :canViewTeam = TRUE) OR lead.assigned_to_user_id = :userId)
     AND (:scopeMine = TRUE OR result_set.batch_id IS NOT NULL)
     AND (:resultSetId IS NULL OR lead.result_set_id = CAST(:resultSetId AS uuid))`;
 
@@ -135,7 +145,7 @@ export function leadScopePredicate(filters: "scope" | "all" = "all"): string {
 }
 
 export function leadScopeReplacements(
-  actor: Readonly<{ tenantId: string; userId: string }>,
+  actor: Readonly<{ tenantId: string; userId: string; role?: string }>,
   query: Pick<NormalizedLeadQuery, "scope" | "contactStatus" | "resultSetId" | "search">,
 ): Record<string, unknown> {
   return {
@@ -143,6 +153,7 @@ export function leadScopeReplacements(
     toolId: "oc-policy-verification",
     userId: actor.userId,
     scopeMine: query.scope === "mine",
+    canViewTeam: actor.role === "manager" || actor.role === "admin",
     contactStatus: query.contactStatus,
     resultSetId: query.resultSetId,
     search: query.search ? `%${query.search.replace(/[\\%_]/g, "\\$&")}%` : null,

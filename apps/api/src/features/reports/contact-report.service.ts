@@ -48,6 +48,7 @@ export class ContactReportService {
       unassigned: 0,
       assigned: 0,
       notContacted: 0,
+      contacted: 0,
       accepted: 0,
       notInterested: 0,
     };
@@ -65,6 +66,7 @@ export class ContactReportService {
         ...person,
         assigned: Number(person.assigned),
         notContacted: Number(person.notContacted),
+        contacted: Number(person.contacted),
         accepted: Number(person.accepted),
         notInterested: Number(person.notInterested),
       })),

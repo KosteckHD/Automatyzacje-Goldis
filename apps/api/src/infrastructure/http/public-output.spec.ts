@@ -18,6 +18,9 @@ class PublicOutputController {
       storageKey: "runs/private.xlsx",
       fileName: "C:\\Users\\synthetic\\12345678901.xlsx",
       nested: { filePath: "/srv/goldis/private.xlsx", note: "Keep this label" },
+      selectionFingerprint: `${"a".repeat(10)}12345678901${"b".repeat(43)}`,
+      sourceFingerprint: `${"c".repeat(10)}12345678901${"d".repeat(43)}`,
+      snapshotFingerprint: `${"e".repeat(10)}12345678901${"f".repeat(43)}`,
     };
   }
 
@@ -63,6 +66,23 @@ test("maskowanie PESEL nie uszkadza UUID zawierającego jedenaście kolejnych cy
 test("maskowanie nie zmienia poprawnego SHA-256 zawierającego ciąg 11 cyfr", () => {
   const sha256 = `${"a".repeat(10)}12345678901${"b".repeat(43)}`;
   assert.equal(sanitizePublicOutput({ sha256 }).sha256, sha256);
+  const output = sanitizePublicOutput({
+    selectionFingerprint: sha256,
+    sourceFingerprint: sha256,
+    snapshotFingerprint: sha256,
+    snapshotSha256: sha256,
+    resultSha256: sha256,
+    label: sha256,
+    invalidFingerprint: syntheticPesel,
+  });
+  assert.equal(output.selectionFingerprint, sha256);
+  assert.equal(output.sourceFingerprint, sha256);
+  assert.equal(output.snapshotFingerprint, sha256);
+  assert.equal(output.snapshotSha256, sha256);
+  assert.equal(output.resultSha256, sha256);
+  assert.match(output.label, /\[ukryto\]/);
+  assert.equal(output.invalidFingerprint, "[ukryto]");
+  assert.equal(sanitizePublicOutput({ selectionFingerprint: syntheticPesel }).selectionFingerprint, "[ukryto]");
 });
 
 test("globalny interceptor i filter nie zwracają PESEL-i, ścieżek ani błędów wewnętrznych", async () => {
@@ -76,7 +96,12 @@ test("globalny interceptor i filter nie zwracają PESEL-i, ścieżek ani błęd�
     const payloadResponse = await fetch(`${root}/payload`);
     assert.equal(payloadResponse.status, 200);
     const payloadText = await payloadResponse.text();
-    assert.equal(payloadText.includes(syntheticPesel), false);
+    const payload = JSON.parse(payloadText);
+    assert.equal(payload.selectionFingerprint, `${"a".repeat(10)}12345678901${"b".repeat(43)}`);
+    assert.equal(payload.sourceFingerprint, `${"c".repeat(10)}12345678901${"d".repeat(43)}`);
+    assert.equal(payload.snapshotFingerprint, `${"e".repeat(10)}12345678901${"f".repeat(43)}`);
+    assert.equal(payload.companyName.includes(syntheticPesel), false);
+    assert.equal(payload.fileName.includes(syntheticPesel), false);
     assert.equal(payloadText.includes("C:\\Users"), false);
     assert.equal(payloadText.includes("/srv/goldis"), false);
     assert.equal(payloadText.includes('"pesel"'), false);

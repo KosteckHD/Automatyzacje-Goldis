@@ -205,11 +205,11 @@ export default function LeadAllocationPanel({ recipients, csrfToken, actorKey, r
 
   const recipient = recipients.find((item) => item.userId === recipientUserId);
   const displayScopeId = pendingAllocation ? pendingAllocation.resultSetId : resultSetId;
-  const scopeLabel = displayScopeId ? `Zestaw wyników ${displayScopeId.slice(0, 8).toUpperCase()}` : "Cała dostępna pula OC";
+  const scopeLabel = displayScopeId ? `Zestaw wyników ${displayScopeId.slice(0, 8).toUpperCase()}` : "Twoja pula firm OC";
   const pendingRecipient = pendingAllocation && recipients.find((item) => item.userId === pendingAllocation.recipientUserId);
 
   return <section className="lead-panel lead-allocation" aria-labelledby="lead-allocation-title">
-    <div><p className="lead-overline">DYSTRYBUCJA PULI</p><h2 id="lead-allocation-title">Przydziel leady osobie z zespołu</h2><p>Wybierz odbiorcę i liczbę firm. Dostępność obejmuje całą pulę w wybranym zakresie, nie tylko firmy widoczne na bieżącej stronie.</p>
+    <div><p className="lead-overline">DYSTRYBUCJA PULI</p><h2 id="lead-allocation-title">Przydziel leady osobie z zespołu</h2><p>Wybierz odbiorcę i liczbę firm. Przekażesz najstarsze firmy ze swojej puli w wybranym zakresie, również spoza bieżącej strony.</p>
       <p className="lead-allocation-availability" role="status" aria-live="polite">{pendingAllocation
         ? `Do rozstrzygnięcia pozostaje operacja w zakresie ${scopeLabel}.`
         : loadingAvailability ? "Sprawdzam dostępną pulę…" : availability ? `Dostępne do przydziału: ${availability.availableCount} · sprawdzono ${formatDate(availability.checkedAt)}` : "Dostępność puli jest nieznana."}</p>
@@ -220,8 +220,8 @@ export default function LeadAllocationPanel({ recipients, csrfToken, actorKey, r
       <p className="lead-overline">{pendingKey ? "OCZEKUJĄCA OPERACJA" : "SPRAWDŹ PRZYDZIAŁ"}</p>
       <dl><div><dt>Odbiorca</dt><dd>{pendingAllocation ? pendingRecipient?.name ?? "Odbiorca z poprzedniej próby" : recipient?.name ?? "Odbiorca z poprzedniej próby"}</dd></div>
         <div><dt>Liczba firm</dt><dd>{allocationCount}</dd></div><div><dt>Zakres</dt><dd>{scopeLabel}</dd></div>
-        <div><dt>Kolejność wyboru</dt><dd>Najstarsze wolne leady</dd></div></dl>
-      <p className="lead-allocation-warning">Przydział jest stały w obecnym procesie i nie można go przenieść.</p>
+        <div><dt>Kolejność wyboru</dt><dd>Najstarsze firmy z Twojej puli</dd></div></dl>
+      <p className="lead-allocation-warning">Firmy przejdą z Twojej puli do puli wybranej osoby.</p>
       {!pendingKey && <button className="lead-secondary" type="button" disabled={submitting} onClick={returnToEdit}>Wróć do edycji</button>}
       <button className="lead-primary" type="button" disabled={submitting || !csrfToken || !pendingKey && !validCount}
         onClick={() => void confirmAllocation()}>{submitting ? "Zapisuję przydział…" : pendingKey ? "Sprawdź ponownie tę samą operację" : "Potwierdź przydział"}</button>
@@ -234,9 +234,9 @@ export default function LeadAllocationPanel({ recipients, csrfToken, actorKey, r
         <button className="lead-primary" type="submit" disabled={loadingAvailability || !availability || availability.availableCount < 1 || !validCount || !recipientUserId || !csrfToken}>
         {loadingAvailability ? "Sprawdzam pulę…" : "Sprawdź przydział"}
       </button>
-      {availability?.availableCount === 0 && <small className="lead-allocation-hint" role="status">W tym zakresie nie ma teraz wolnych leadów.</small>}
+      {availability?.availableCount === 0 && <small className="lead-allocation-hint" role="status">W tym zakresie nie ma teraz leadów do przekazania.</small>}
       {availability && availability.availableCount > 0 && Number(allocationCount) > availability.availableCount && <small className="lead-allocation-hint" role="status">Dostępnych jest {availability.availableCount}. Zmniejsz liczbę, aby przygotować podsumowanie.</small>}
-      {!recipients.length && !loadingAvailability && <small className="lead-allocation-hint" role="status">Brak aktywnych pracowników lub menedżerów do przydziału.</small>}
+      {!recipients.length && !loadingAvailability && <small className="lead-allocation-hint" role="status">Brak innych aktywnych osób z dostępem do wyników OC.</small>}
     </form>}
     {error && <p className="lead-feedback" role="alert">{error}</p>}
     {notice && <p className="lead-notice" role="status">{notice}</p>}

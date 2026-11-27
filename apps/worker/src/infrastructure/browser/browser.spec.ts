@@ -1,10 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, unlink, writeFile } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { BrowserSession } from "./browser";
-import type { BrowserContext } from "playwright";
+import { chromium, type BrowserContext } from "playwright";
 import { collectCurrentOc, readOcRows, readOcSummaryCount, readOcSnapshot, selectCurrentPolicies } from "../../features/results/oc";
 
 test("każdy właściciel profilu przeglądarki otrzymuje osobny, niejawny identyfikator sesji", () => {
@@ -26,6 +28,53 @@ test("profil ma jednego właściciela także między workerami używającymi ró
   } finally {
     await first.close();
     await second.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("po awarii procesu blokada profilu wymaga kontrolowanego odzyskania", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "goldis-profile-crash-"));
+  const script = `const { BrowserSession } = require(process.argv[1]);
+    const browser = new BrowserSession({ profileDirectory: process.argv[2] });
+    browser.reserve().then(() => { process.stdout.write('ready'); setInterval(() => {}, 1000); });`;
+  const child = spawn(process.execPath, ["-e", script, require.resolve("./browser"), directory], { stdio: ["ignore", "pipe", "pipe"] });
+  const replacement = new BrowserSession({ profileDirectory: directory });
+  try {
+    const [output] = await once(child.stdout, "data");
+    assert.equal(String(output), "ready");
+    await assert.rejects(replacement.reserve(), /WORKER_PROFILE_ALREADY_IN_USE/);
+    const exited = once(child, "exit");
+    child.kill("SIGKILL");
+    await exited;
+    await assert.rejects(replacement.reserve(), /WORKER_PROFILE_ALREADY_IN_USE/);
+    await unlink(join(directory, ".goldis-worker.lock"));
+    await replacement.reserve();
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    await replacement.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("pozostawione Chromium i osierocona blokada nie pozwalają przejąć profilu", {
+  skip: process.env.PLAYWRIGHT_INTEGRATION !== "1",
+}, async () => {
+  const directory = await mkdtemp(join(tmpdir(), "goldis-profile-orphan-browser-"));
+  const lockPath = join(directory, ".goldis-worker.lock");
+  await writeFile(lockPath, JSON.stringify({ sessionId: "synthetic-dead-owner", processId: 1, startedAt: new Date().toISOString() }));
+  let browser: BrowserContext | null = null;
+  const replacement = new BrowserSession({ profileDirectory: directory });
+  try {
+    browser = await chromium.launchPersistentContext(directory, { headless: true });
+    assert.equal(browser.pages().length > 0, true);
+    await assert.rejects(replacement.reserve(), /WORKER_PROFILE_ALREADY_IN_USE/);
+    await browser.close();
+    await assert.rejects(replacement.reserve(), /WORKER_PROFILE_ALREADY_IN_USE/);
+    await unlink(lockPath);
+    await replacement.reserve();
+  } finally {
+    await browser?.close();
+    await replacement.close();
     await rm(directory, { recursive: true, force: true });
   }
 });

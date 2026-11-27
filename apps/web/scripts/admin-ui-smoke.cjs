@@ -4,6 +4,7 @@ const { spawn } = require("node:child_process");
 const { createServer } = require("node:net");
 const { resolve } = require("node:path");
 const { chromium } = require("playwright");
+const { assertTextContrast } = require("./ui-contrast.cjs");
 
 const csrfToken = "synthetic-admin-ui-csrf-token-12345678901234567890";
 const adminId = "11111111-1111-4111-8111-111111111111";
@@ -17,7 +18,7 @@ const userStatusOverrides = new Map();
 const deletionGrantOverrides = new Map();
 const deletionGrantVersions = new Map();
 let assignmentConflictOnce = true;
-let operationFailureOnce = true;
+let operationFailureOnce = false;
 const firstHundredUsers = [
   { userId: adminId, username: "admin.demo", role: "admin", status: "active", lastLoginAt: null, createdAt: "2026-10-01T09:00:00.000Z", activeSessionCount: 1 },
   { userId: operatorId, username: "operator.demo", role: "operator", status: "active", lastLoginAt: null, createdAt: "2026-10-01T08:00:00.000Z", activeSessionCount: 1 },
@@ -65,6 +66,7 @@ async function main() {
     await waitForServer(baseUrl, server);
     browser = await chromium.launch({ headless: true });
     const page = await browser.newPage({ viewport: { width: 1440, height: 1100 }, timezoneId: "UTC" });
+    page.setDefaultTimeout(8000);
     const pageErrors = [];
     const writes = [];
     const reads = [];
@@ -126,6 +128,7 @@ async function main() {
         pageRequests.push(`interventions:${pageNumber}`);
         body = { page: pageNumber, hasMore: pageNumber === 1, items: [{ interventionId: pageNumber === 1 ? interventionId : interventionPageTwoId, runId: pageNumber === 1 ? "33333333-3333-4333-8333-333333333333" : "55555555-5555-4555-8555-555555555555", toolId, kind: "sms", portal: "pzu", reasonCode: "SMS_TIMEOUT", status: "open", priority: "normal", dueAt: "2026-10-05T12:00:00.123Z", assigneeUserId: null, assigneeUsername: null, revision: 2, createdAt: "2026-10-02T08:00:00.000Z", rowNumber: 18001 + pageNumber, currentStep: "waiting_for_sms", runErrorCode: "SMS_RETRY_REQUIRED" }] };
       }
+      else if (/\/users\/[0-9a-f-]+\/commission-dictionary-grant$/.test(path) && method === "GET") body = { granted: false };
       else if (/\/users\/[0-9a-f-]+\/grants$/.test(path)) {
         const userId = path.split("/").at(-2);
         const user = [...firstHundredUsers, user101].find((item) => item.userId === userId);
@@ -189,6 +192,8 @@ async function main() {
 
     await page.goto(`${baseUrl}/admin`);
     await page.getByRole("heading", { name: "Dostęp i jakość pracy pod kontrolą." }).waitFor({ state: "visible" });
+    const adminNav = page.getByRole("navigation", { name: "Sekcje administracji" });
+    await adminNav.getByRole("link", { name: "Centrum operacyjne" }).click();
     await page.getByText("0.1.0-test", { exact: true }).waitFor({ state: "visible" });
     await page.getByText("029-registry-result-cache · 29 migracji", { exact: true }).waitFor({ state: "visible" });
     const enrichmentOperations = page.locator(".admin-enrichment-strip");
@@ -196,6 +201,7 @@ async function main() {
     assert.match(visibleBudget, /mf-vat: 100\/100 · limit · reset/, "panel pokazuje wykorzystany limit dostawcy");
     assert.match(visibleBudget, /8\.10\.2026/, `reset budżetu jest wyświetlany w Europe/Warsaw: ${visibleBudget}`);
     assert.match(visibleBudget, /Europe\/Warsaw/, "panel jawnie pokazuje strefę resetu limitu");
+    await adminNav.getByRole("link", { name: "Dostępy do narzędzi" }).click();
     await page.locator("label.admin-field").filter({ hasText: /^Użytkownik/ }).locator("select").selectOption(operatorId);
     const execute = page.getByLabel("Uruchamianie");
     await execute.waitFor({ state: "visible" });
@@ -220,10 +226,12 @@ async function main() {
     await page.getByRole("status").filter({ hasText: "Grant cofnięty" }).waitFor({ state: "visible" });
     assert.equal(writes.filter((item) => item.path.endsWith(`/grants/${toolId}/revoke`)).length, 1, "potwierdzenie grantu wysyła dokładnie jedną mutację");
 
+    const userSelect = page.locator("#resources label.admin-field").filter({ hasText: /^Użytkownik/ }).locator("select");
+    await adminNav.getByRole("link", { name: "Konta i sesje" }).click();
+    const accountSelect = page.getByLabel("Wybierz konto");
     await page.getByRole("button", { name: "Wczytaj kolejnych użytkowników" }).click();
-    const userSelect = page.locator("label.admin-field").filter({ hasText: /^Użytkownik/ }).locator("select");
-    await userSelect.getByRole("option", { name: /operator\.member\.101/ }).waitFor({ state: "attached" });
-    await userSelect.selectOption(user101Id);
+    await accountSelect.getByRole("option", { name: /operator\.member\.101/ }).waitFor({ state: "attached" });
+    await accountSelect.selectOption(user101Id);
     await page.getByText("operator.member.101", { exact: true }).waitFor({ state: "visible" });
     await page.getByRole("button", { name: "Wyłącz konto" }).click();
     await page.getByRole("alertdialog").getByRole("button", { name: "Wyłącz konto" }).click();
@@ -234,7 +242,18 @@ async function main() {
     await confirmCurrentPassword(page);
     await page.getByRole("status").filter({ hasText: "Konto włączone" }).waitFor({ state: "visible" });
     assert.equal(await userSelect.inputValue(), user101Id, "wybrany użytkownik spoza strony pozostaje dostępny po mutacji");
-    await userSelect.selectOption(operatorId);
+    await accountSelect.selectOption(operatorId);
+    assert.equal(await userSelect.inputValue(), operatorId, "wybór konta jest współdzielony z zakładką dostępów");
+    await assertTextContrast(accountSelect, "Wybór konta");
+    await assertTextContrast(page.getByRole("button", { name: "Wyłącz konto" }), "Wyłącz konto");
+    if (process.env.GOLDIS_UI_SMOKE_SCREENSHOT_DIR) {
+      const accountScreenshotDir = resolve(process.env.GOLDIS_UI_SMOKE_SCREENSHOT_DIR);
+      mkdirSync(accountScreenshotDir, { recursive: true });
+      await page.screenshot({ path: resolve(accountScreenshotDir, "admin-accounts-desktop.png"), fullPage: true, animations: "disabled" });
+      await page.setViewportSize({ width: 375, height: 812 });
+      await page.screenshot({ path: resolve(accountScreenshotDir, "admin-accounts-mobile.png"), fullPage: true, animations: "disabled" });
+      await page.setViewportSize({ width: 1440, height: 900 });
+    }
 
     const roleSelect = page.locator("#accounts .admin-form-row select");
     await roleSelect.selectOption("manager");
@@ -248,6 +267,7 @@ async function main() {
     await page.getByRole("status").filter({ hasText: "Rola zaktualizowana" }).waitFor({ state: "visible" });
     assert.equal(writes.filter((item) => item.path.endsWith("/role")).length, 1, "potwierdzenie roli wysyła jedną zmianę z API");
     assert.equal(writes.find((item) => item.path.endsWith("/role")).payload.role, "manager", "panel zapisuje nową rolę Menedżer dokładnie po potwierdzeniu");
+    await adminNav.getByRole("link", { name: "Dostępy do narzędzi" }).click();
     const deletionGrantToggle = page.getByLabel("Menedżer może usuwać importy i wyniki");
     await deletionGrantToggle.waitFor({ state: "visible" });
     await deletionGrantToggle.check();
@@ -260,6 +280,7 @@ async function main() {
     assert.ok(deletionGrantWrite?.payload.confirmationToken && deletionGrantWrite?.payload.idempotencyKey, "grant kasowania jest związany z jednorazowym potwierdzeniem");
     assert.equal(deletionGrantWrite?.headers["x-csrf-token"], csrfToken, "grant kasowania zawiera CSRF");
 
+    await adminNav.getByRole("link", { name: "Konta i sesje" }).click();
     const disablesBeforeOperator = writes.filter((item) => item.path.endsWith("/disable")).length;
     await page.getByRole("button", { name: "Wyłącz konto" }).click();
     await page.getByRole("alertdialog").getByRole("button", { name: "Anuluj" }).click();
@@ -292,17 +313,18 @@ async function main() {
     await page.getByRole("status").filter({ hasText: "Konto utworzone" }).waitFor({ state: "visible" });
     assert.ok(writes.some((item) => item.path === "/api/admin/users" && item.payload.password === "Synthetic-Temp-Password-2026!"));
 
-    await page.locator("#operations").scrollIntoViewIfNeeded();
+    await adminNav.getByRole("link", { name: "Centrum operacyjne" }).click();
     const submissionStatus = page.locator(".admin-service-strip span").filter({ hasText: "Grupy zgłoszeń" });
     await submissionStatus.waitFor({ state: "visible" });
     assert.match(await submissionStatus.innerText(), /3 oczekujących/, "panel pokazuje liczbę oczekujących grup zgłoszeń");
     assert.match(await submissionStatus.innerText(), /SOURCE_CONFLICT × 1/, "panel pokazuje powód blokady zgłoszenia");
-    await page.locator(".admin-service-strip span").filter({ hasText: "Submissiony" }).getByText("W kolejce 1 · Zakończone 2", { exact: true }).waitFor({ state: "visible" });
+    await page.locator(".admin-service-strip span").filter({ hasText: "Zgłoszenia zbiorcze" }).getByText("W kolejce 1 · Zakończone 2", { exact: true }).waitFor({ state: "visible" });
     await page.getByText("2 · najstarszy", { exact: false }).waitFor({ state: "visible" });
     const enrichmentStrip = page.locator(".admin-enrichment-strip");
     await enrichmentStrip.waitFor({ state: "visible" });
     assert.match(await enrichmentStrip.innerText(), /mf-vat:\s*100\/100.*reset 8\.10\.2026.*Europe\/Warsaw/, "panel pokazuje zużycie, limit i czas jego resetu");
-    await enrichmentStrip.getByText("Worker rejestru").waitFor({ state: "visible" });
+    await enrichmentStrip.getByText("Proces rejestru").waitFor({ state: "visible" });
+    operationFailureOnce = true;
     const failedOperationsRequest = page.waitForResponse((response) => response.url().includes("/api/admin/operations/runs?") && response.url().includes("page=1"));
     await page.getByRole("button", { name: "Filtruj zadania" }).click();
     assert.equal((await failedOperationsRequest).status(), 503, "panel odbiera kontrolowany błąd niedostępnej listy");
@@ -316,6 +338,9 @@ async function main() {
     assert.ok(pageRequests.includes("operations:2"), "paginacja zadań pobiera drugą stronę z API");
     await page.getByRole("navigation", { name: "Strony zadań" }).getByRole("button", { name: "Poprzednia" }).click();
     await page.getByRole("navigation", { name: "Strony zadań" }).getByText("Strona 1").waitFor({ state: "visible" });
+    await adminNav.getByRole("link", { name: "Przydział pracy" }).click();
+    await assertTextContrast(adminNav.getByRole("link", { name: "Przydział pracy" }), "Aktywna sekcja administracji");
+    await assertTextContrast(page.getByRole("button", { name: "Filtruj zgłoszenia" }), "Filtruj zgłoszenia");
     await page.getByLabel("Filtruj po osobie").selectOption(operatorId);
     await page.getByLabel("Priorytet zgłoszenia").selectOption("high");
     const filterRequest = page.waitForRequest((request) => request.url().includes("/api/admin/interventions?")
@@ -390,7 +415,7 @@ async function main() {
     await page.getByRole("navigation", { name: "Strony zgłoszeń" }).getByRole("button", { name: "Poprzednia" }).click();
     await page.getByRole("navigation", { name: "Strony zgłoszeń" }).getByText("Strona 1").waitFor({ state: "visible" });
 
-    await page.locator("#automation").scrollIntoViewIfNeeded();
+    await adminNav.getByRole("link", { name: "Automatyzacja" }).click();
     await page.getByLabel("Limit startów na godzinę").fill("4");
     await page.getByRole("button", { name: "Zapisz ustawienia" }).click();
     await page.getByRole("status").filter({ hasText: "Ustawienia automatyzacji zapisane" }).waitFor({ state: "visible" });
@@ -398,9 +423,11 @@ async function main() {
     assert.equal(settingsWrite?.payload.maxNewRunsPerHour, 4, JSON.stringify(settingsWrite));
     assert.equal(settingsWrite?.payload.expectedVersion, 2, "ustawienia używają wersji CAS");
 
-    await page.locator("#audit").scrollIntoViewIfNeeded();
+    await adminNav.getByRole("link", { name: "Audyt", exact: true }).click();
     await page.getByRole("button", { name: "Szukaj zdarzeń" }).click();
-    await page.getByText("tool.grant.updated").waitFor({ state: "visible" });
+    await page.getByText("Zmieniono dostęp do narzędzia", { exact: true }).waitFor({ state: "visible" });
+    await page.locator("#audit summary").filter({ hasText: "Kod" }).click();
+    await page.getByText("tool.grant.updated", { exact: true }).waitFor({ state: "visible" });
     await page.getByRole("navigation", { name: "Sekcje administracji" }).getByRole("link", { name: "Raporty jakości" }).click();
     await page.waitForFunction(() => document.querySelector('.admin-rail nav a[href="#reports"]')?.getAttribute("aria-current") === "location");
     await page.getByRole("button", { name: "Przelicz zakres" }).click();
@@ -408,6 +435,7 @@ async function main() {
     assert.ok(writes.some((item) => item.path === "/api/admin/users" && item.headers["x-csrf-token"] === csrfToken));
     assert.ok(writes.every((item) => item.headers["x-csrf-token"] === csrfToken), "każda administracyjna mutacja przesyła CSRF");
     assert.deepEqual(pageErrors, [], "brak błędów JavaScript w panelu");
+    await adminNav.getByRole("link", { name: "Przydział pracy" }).click();
     const interventionFilters = page.locator(".admin-intervention-controls > .admin-filter-inline");
     await interventionFilters.scrollIntoViewIfNeeded();
     for (const width of [320, 390, 720, 768, 1024, 1280, 1440]) {
@@ -428,6 +456,7 @@ async function main() {
       assert.ok(layout.scrollWidth <= layout.clientWidth + 1, `filtry zgłoszeń mieszczą się we własnym kontenerze przy ${width}px`);
       assert.ok(layout.children.every((child) => child.left >= layout.left - 1 && child.right <= layout.right + 1),
         `kontrolki filtrów nie wystają poza kontener przy ${width}px`);
+      if (width <= 390) assert.ok(layout.clientWidth >= 200, `filtry mają użyteczną szerokość przy ${width}px`);
     }
     await page.setViewportSize({ width: 1440, height: 900 });
     const screenshotDir = process.env.GOLDIS_UI_SMOKE_SCREENSHOT_DIR

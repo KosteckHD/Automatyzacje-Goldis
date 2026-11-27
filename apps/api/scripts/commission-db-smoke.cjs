@@ -66,6 +66,7 @@ module.exports = async function commissionDatabaseSmoke(seed) {
 
   await verifyDictionaryMutationIntegrity(sequelize, seed);
   await verifyExecutionLifecycle(sequelize, seed);
+  await verifyFileDeletion(sequelize, seed);
 
   console.log("COMMISSION_DB_SMOKE_PASS tables=10 agents=2 lease=ready tool=registered audit=allowed");
 };
@@ -472,4 +473,33 @@ async function verifyBullOutbox({ sequelize, seed, addRun, readRun, readDispatch
     await secondWorkerRedis?.quit().catch(() => secondWorkerRedis.disconnect());
     await redis.quit().catch(() => redis.disconnect());
   }
+}
+
+async function verifyFileDeletion(sequelize, seed) {
+  const assert = require("node:assert/strict");
+  const os = require("node:os");
+  const { CommissionsRepository } = require("../dist/features/commissions/commissions.repository");
+  const { CommissionsService } = require("../dist/features/commissions/commissions.service");
+  const { AuditRepository } = require("../dist/features/audit/audit.repository");
+  const { AuditService } = require("../dist/features/audit/audit.service");
+  const service = new CommissionsService(new CommissionsRepository(sequelize), new AuditService(new AuditRepository()));
+  const actor = { tenantId: seed.goldisTenantId, userId: seed.goldisActorId, role: "admin" };
+  const files = [randomUUID(), randomUUID()];
+  for (const id of files) await sequelize.query(
+    `INSERT INTO commission_files (file_id, tenant_id, uploaded_by, source_type, file_name, storage_key, sha256, size_bytes, validation_state, uploaded_at)
+     VALUES ($1,$2,$3,'ASF','synthetic.xlsx',$4,$5,1,'ready',now())`,
+    { bind: [id, actor.tenantId, actor.userId, `commission-files/${id}.blob`, createHash("sha256").update(id).digest("hex")] },
+  );
+  const [run] = await sequelize.query("SELECT run_id FROM commission_runs WHERE tenant_id=$1 LIMIT 1", { bind: [actor.tenantId], type: QueryTypes.SELECT });
+  await sequelize.query("INSERT INTO commission_run_files (tenant_id,run_id,file_id,created_at) VALUES ($1,$2,$3,now())", { bind: [actor.tenantId, run.run_id, files[1]] });
+  const previous = process.env.API_EXPORT_DIR; process.env.API_EXPORT_DIR = os.tmpdir();
+  try {
+    await assert.rejects(service.deleteFile(actor, files[1]), (error) => error.getStatus?.() === 409);
+    assert.deepEqual(await service.deleteFile(actor, files[0]), { deleted: true });
+    const [state] = await sequelize.query("SELECT validation_state, deleted_at FROM commission_files WHERE tenant_id=$1 AND file_id=$2", { bind: [actor.tenantId, files[0]], type: QueryTypes.SELECT });
+    assert.equal(state.validation_state, "deleted"); assert.ok(state.deleted_at);
+    const [audit] = await sequelize.query("SELECT count(*)::int AS count FROM audit_events WHERE tenant_id=$1 AND resource_id=$2 AND action='commission.file.deleted'", { bind: [actor.tenantId, files[0]], type: QueryTypes.SELECT });
+    assert.equal(audit.count, 1);
+  } finally { if (previous === undefined) delete process.env.API_EXPORT_DIR; else process.env.API_EXPORT_DIR = previous; }
+  console.log("COMMISSION_FILE_DELETION_DB_PASS unusedDeleted=true usedProtected=true audit=true");
 }

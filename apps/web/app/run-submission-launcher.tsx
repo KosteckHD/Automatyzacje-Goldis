@@ -533,7 +533,7 @@ export default function RunSubmissionLauncher({
       {phase === "selection" && <>
         <div className="prepared-set-control" aria-labelledby="oc-whole-title">
           <div><h3 id="oc-whole-title">Wszystkie gotowe firmy</h3><p>System użyje najnowszej zamkniętej rewizji i podzieli ją na porcje do 500. Przed startem pokaże liczbę gotowych firm i problemów.</p></div>
-          {(!wholeExecution || wholeExecutionTerminal) && <button className="submission-primary" type="button" onClick={() => void previewWholeImport()} disabled={wholeBusy || !csrfToken}>{wholeBusy ? "Przygotowuję podsumowanie…" : "Przejdź do podsumowania całego importu"}</button>}
+          {(!wholeExecution || wholeExecutionTerminal) && <button className="lead-secondary" type="button" onClick={() => void previewWholeImport()} disabled={wholeBusy || !csrfToken}>{wholeBusy ? "Przygotowuję podsumowanie…" : "Podsumuj wszystkie gotowe firmy"}</button>}
           {wholeError && <p className="error" role="alert">{wholeError}</p>}
         </div>
         <div className="submission-mode company-selection-mode" role="group" aria-label="Tryb wyboru firm">
@@ -545,7 +545,7 @@ export default function RunSubmissionLauncher({
           onChange={(rows) => { markDraftEdited(); setSelectedCompanyRows(rows); invalidatePreviews(); }} />}
         {selectionMode === "companies" && <form className="submission-selection" onSubmit={requestPreview}>
           <p>Podgląd obejmie wyłącznie zaznaczone firmy; zaznaczanie dotyczy tylko bieżącej strony, a wybór zachowuje się między stronami.</p>
-          <button type="submit" disabled={busy || !csrfToken || selectedCompanyRows.length === 0}>{busy ? "Przygotowuję podsumowanie…" : `Przejdź do podsumowania (${selectedCompanyRows.length})`}</button>
+          <button className="submission-primary" type="submit" disabled={busy || !csrfToken || selectedCompanyRows.length === 0}>{busy ? "Przygotowuję podsumowanie…" : `Podsumuj wybrane firmy (${selectedCompanyRows.length})`}</button>
           {error && <p className="error" role="alert">{error}</p>}
         </form>}
         {selectionMode === "advanced" && <form className="submission-selection" onSubmit={requestPreview}>

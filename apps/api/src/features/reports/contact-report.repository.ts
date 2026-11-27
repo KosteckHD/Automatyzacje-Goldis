@@ -15,6 +15,7 @@ export type ContactReportTotals = Readonly<{
   unassigned: number;
   assigned: number;
   notContacted: number;
+  contacted: number;
   accepted: number;
   notInterested: number;
 }>;
@@ -25,6 +26,7 @@ export type ContactReportEmployee = Readonly<{
   membershipStatus: string;
   assigned: number;
   notContacted: number;
+  contacted: number;
   accepted: number;
   notInterested: number;
 }>;
@@ -50,6 +52,7 @@ export class ContactReportRepository {
                 count(*) FILTER (WHERE lead.assigned_to_user_id IS NULL)::int AS unassigned,
                 count(*) FILTER (WHERE lead.assigned_to_user_id IS NOT NULL)::int AS assigned,
                 count(*) FILTER (WHERE lead.contact_status = 'not_contacted')::int AS "notContacted",
+                count(*) FILTER (WHERE lead.contact_status = 'contacted')::int AS contacted,
                 count(*) FILTER (WHERE lead.contact_status = 'offer_accepted')::int AS accepted,
                 count(*) FILTER (WHERE lead.contact_status = 'not_interested')::int AS "notInterested"
            FROM business_leads lead
@@ -65,6 +68,7 @@ export class ContactReportRepository {
         `SELECT membership.user_id AS "userId", account.username, membership.status AS "membershipStatus",
                 count(*)::int AS assigned,
                 count(*) FILTER (WHERE lead.contact_status = 'not_contacted')::int AS "notContacted",
+                count(*) FILTER (WHERE lead.contact_status = 'contacted')::int AS contacted,
                 count(*) FILTER (WHERE lead.contact_status = 'offer_accepted')::int AS accepted,
                 count(*) FILTER (WHERE lead.contact_status = 'not_interested')::int AS "notInterested"
            FROM business_leads lead

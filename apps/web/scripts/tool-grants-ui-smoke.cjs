@@ -5,6 +5,7 @@ const { createServer } = require("node:net");
 const { resolve } = require("node:path");
 const os = require("node:os");
 const { chromium } = require("playwright");
+const { assertTextContrast } = require("./ui-contrast.cjs");
 
 const batchId = "33333333-3333-4333-8333-333333333333";
 const runId = "22222222-2222-4222-8222-222222222222";
@@ -102,10 +103,11 @@ async function main() {
     mode = "login";
     await page.goto(baseUrl);
     await page.getByRole("heading", { name: "Zaloguj się" }).waitFor({ state: "visible" });
+    await page.locator(".login-intro .goldis-logo img").evaluate((image) => image.decode());
     await page.screenshot({ path: resolve(screenshotDir, "login-desktop.png"), fullPage: true, animations: "disabled" });
     await page.getByLabel("Użytkownik").fill("synthetic.operator");
     await page.getByLabel("Hasło").fill("synthetic-only-password");
-    await page.getByRole("button", { name: "Przejdź do panelu" }).click();
+    await page.getByRole("button", { name: "Zaloguj się" }).click();
     await page.getByRole("alert").filter({ hasText: "Sprawdź login i hasło" }).waitFor({ state: "visible" });
     await page.setViewportSize({ width: 375, height: 812 });
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "ekran logowania nie przewija się poziomo przy 375 px");
@@ -161,6 +163,7 @@ async function main() {
     await menuToggle.click();
     const drawer = page.getByRole("dialog", { name: "Nawigacja" });
     await drawer.waitFor({ state: "visible" });
+    await assertTextContrast(drawer.getByRole("button", { name: "Zamknij menu" }), "Zamknij menu");
     await page.waitForFunction(() => document.activeElement?.closest(".lead-mobile-drawer") !== null);
     assert.equal(await drawer.evaluate((node) => node.contains(document.activeElement)), true, "otwarcie menu przenosi fokus do dialogu");
     await page.screenshot({ path: resolve(screenshotDir, "workspace-mobile-menu.png"), animations: "disabled" });

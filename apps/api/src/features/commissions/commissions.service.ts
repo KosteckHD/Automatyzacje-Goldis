@@ -221,24 +221,30 @@ export class CommissionsService {
   }
 
   async deleteFile(scope: Scope, fileId: string) {
-    const row = await this.repository.findOne(CommissionFileModel, {
-      where: { fileId, tenantId: scope.tenantId, deletedAt: null },
+    const storageKey = await this.repository.transaction(async (transaction) => {
+      const row = await this.repository.findOne(CommissionFileModel, {
+        where: { fileId, tenantId: scope.tenantId, deletedAt: null },
+        transaction, lock: transaction.LOCK.UPDATE,
+      });
+      if (!row || row.sourceType === "DICTIONARY") throw new NotFoundException("COMMISSION_FILE_NOT_FOUND");
+      const used = await this.repository.findOne(CommissionRunFileModel, {
+        where: { tenantId: scope.tenantId, fileId }, transaction,
+      });
+      if (used) throw new ConflictException("COMMISSION_FILE_USED_BY_RUN");
+      row.deletedAt = new Date();
+      row.validationState = "deleted";
+      await this.repository.save(row, { transaction });
+      await this.audit.record({
+        tenantId: scope.tenantId,
+        actorUserId: scope.userId,
+        action: "commission.file.deleted",
+        resourceType: "commission_file",
+        resourceId: fileId,
+        outcome: "succeeded",
+      }, transaction);
+      return row.storageKey;
     });
-    if (!row) throw new NotFoundException("COMMISSION_FILE_NOT_FOUND");
-    const used = await this.repository.findOne(CommissionRunFileModel, { where: { tenantId: scope.tenantId, fileId } });
-    if (used) throw new ConflictException("COMMISSION_FILE_USED_BY_RUN");
-    row.deletedAt = new Date();
-    row.validationState = "deleted";
-    await this.repository.save(row);
-    await deleteCommissionFile(row.storageKey);
-    await this.audit.record({
-      tenantId: scope.tenantId,
-      actorUserId: scope.userId,
-      action: "commission.file.deleted",
-      resourceType: "commission_file",
-      resourceId: fileId,
-      outcome: "succeeded",
-    });
+    await deleteCommissionFile(storageKey);
     return { deleted: true };
   }
 
@@ -563,7 +569,7 @@ export class CommissionsService {
     if (
       !/^\d{4}-\d{2}-\d{2}$/.test(input.start) ||
       !/^\d{4}-\d{2}-\d{2}$/.test(input.end) ||
-      input.end < input.start ||
+      input.end <= input.start ||
       !/^[\w.:/-]{8,128}$/.test(input.idempotencyKey) ||
       !Array.isArray(input.fileIds) ||
       input.fileIds.length < 2 ||
@@ -611,6 +617,13 @@ export class CommissionsService {
     const now = new Date();
     try {
       await this.repository.transaction(async (transaction) => {
+        // Serialize deletion with run creation, and recheck after acquiring the row locks.
+        const lockedFiles = await this.repository.findAll(CommissionFileModel, {
+          where: { tenantId: scope.tenantId, fileId: input.fileIds, deletedAt: null, validationState: "ready" },
+          order: [["fileId", "ASC"]], transaction, lock: transaction.LOCK.UPDATE,
+        });
+        if (lockedFiles.length !== new Set(input.fileIds).size)
+          throw new ConflictException("COMMISSION_INPUT_FILES_CHANGED");
         await this.repository.create(
           CommissionRunModel,
           {

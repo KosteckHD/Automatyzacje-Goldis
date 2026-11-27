@@ -6,6 +6,7 @@ export type AutomationHealth = {
   automationReady: boolean;
   servicesReady: boolean;
   worker: string;
+  profileConflict?: boolean;
   portalMode: string;
   portalConfig: string;
   message: string;

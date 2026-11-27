@@ -31,3 +31,25 @@ test("off, stale, future, invalid-config, or unavailable services report specifi
     "Sprawdź dostępność API, bazy i kolejki.",
   );
 });
+
+test("profile conflict is shown only when no fresh worker is available", () => {
+  const conflict = new Date(now - 60_000);
+  assert.equal(
+    automationReadiness({ servicesReady: true, worker: null, now, profileConflictAt: conflict }).profileConflict,
+    true,
+  );
+  assert.equal(
+    automationReadiness({ servicesReady: true, worker: null, now: now + 60_001, profileConflictAt: conflict })
+      .profileConflict,
+    false,
+  );
+  assert.equal(
+    automationReadiness({
+      servicesReady: true,
+      worker: { mode: "live", portalConfigValid: true, observedAt: new Date(now) },
+      now,
+      profileConflictAt: conflict,
+    }).profileConflict,
+    false,
+  );
+});

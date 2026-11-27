@@ -6,7 +6,7 @@ const userActivityHeader = "x-goldis-user-activity";
 
 export function isSupportedGoldisRole(value: unknown): value is GoldisRole {
   return (
-    value === "admin" || value === "manager" || value === "operator" || value === "reviewer" || value === "auditor"
+    value === "admin" || value === "manager" || value === "operator" || value === "reviewer"
   );
 }
 

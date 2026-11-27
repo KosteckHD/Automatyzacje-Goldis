@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import LeadSidebar from "../leads/LeadSidebar";
+import GoldToolbar from "../gold-toolbar";
 import SessionRequired from "../../components/ui/SessionRequired";
 import "../leads/leads.css";
 import "../leads/platform-pages.css";
@@ -99,7 +100,7 @@ export default function NotificationWorkspace() {
   return <div className={`lead-app-shell${sidebarExpanded ? "" : " is-collapsed"}`}>
     <LeadSidebar role={role} pathname={pathname} onExpandedChange={setSidebarExpanded} />
     <main className="lead-main">
-      <header className="lead-topbar"><div><span className="lead-overline">GOLDIS <i>/</i> POWIADOMIENIA</span><span className="lead-topbar-name">Aktualności Twoich operacji</span></div><div className="lead-topbar-actions"><a href="/dashboard">Przegląd</a><span className="lead-avatar">{role === "admin" ? "A" : role === "manager" ? "M" : "P"}</span></div></header>
+      <GoldToolbar role={role} />
       <div className="lead-content platform-content">
         <div className="lead-page-heading"><div><p className="lead-overline">TWOJE KONTO <span>·</span> ALERTY OPERACYJNE</p><h1>Powiadomienia</h1><p>Informacje o uruchomionych przez Ciebie automatyzacjach. Inne osoby nie otrzymują Twoich alertów.</p></div><span className="lead-count-tag">{payload.unreadCount} nieprzeczytanych</span></div>
         {error && <p className="lead-feedback" role="alert">{error}</p>}

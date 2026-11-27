@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 import LeadSidebar from "./leads/LeadSidebar";
+import GoldToolbar from "./gold-toolbar";
 import "./leads/leads.css";
 import "./leads/platform-pages.css";
 
@@ -13,14 +14,6 @@ const framedPaths = [
   "/account", "/admin", "/audit", "/imports", "/runs", "/review",
   "/submissions", "/tools", "/results/history", "/",
 ];
-
-const sectionNames: Record<string, string> = {
-  "/account": "KONTO I BEZPIECZEŃSTWO", "/admin": "ADMINISTRACJA",
-  "/": "PRZEGLĄD",
-  "/audit": "DZIENNIK AKTYWNOŚCI", "/imports": "IMPORTY", "/runs": "ZADANIA",
-  "/review": "WERYFIKACJA DANYCH", "/submissions": "ZGŁOSZENIA", "/tools": "AUTOMATYZACJE",
-  "/results/history": "HISTORIA WYNIKÓW",
-};
 
 function sectionFor(pathname: string) {
   return framedPaths.find((path) => pathname === path || pathname.startsWith(`${path}/`)) ?? "";
@@ -45,11 +38,10 @@ export default function PlatformRouteFrame({ children }: { children: React.React
   }, [section]);
 
   if (!section || !checked || !session?.role) return <>{children}</>;
-  const roleLabel = session.role === "admin" ? "Administrator" : session.role === "manager" ? "Menedżer" : session.role === "operator" ? "Pracownik" : session.role === "reviewer" ? "Recenzent" : "Audytor";
   return <div className={`lead-app-shell legacy-platform-frame${sidebarExpanded ? "" : " is-collapsed"}`}>
     <LeadSidebar role={session.role} pathname={pathname} onExpandedChange={setSidebarExpanded} />
     <div className="lead-main legacy-main">
-      <header className="lead-topbar legacy-topbar"><div><span className="lead-overline">GOLDIS <i>/</i> {sectionNames[section]}</span><span className="lead-topbar-name">{session.username ? `${session.username} · ${roleLabel}` : roleLabel}</span></div><a className="lead-topbar-account" href="/account">Moje konto <span aria-hidden="true">↗</span></a></header>
+      <GoldToolbar role={session.role} className="legacy-topbar" />
       {children}
     </div>
   </div>;
