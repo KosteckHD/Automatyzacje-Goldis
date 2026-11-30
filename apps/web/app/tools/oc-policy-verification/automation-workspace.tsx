@@ -60,6 +60,7 @@ export function OcAutomationWorkspace({
   statuses,
   stepStates,
   children,
+  canViewHistory = false,
 }: {
   step: AutomationStep;
   onNavigate: (step: AutomationStep) => void;
@@ -69,6 +70,7 @@ export function OcAutomationWorkspace({
   statuses: Partial<Record<AutomationStep, string>>;
   stepStates?: Partial<Record<AutomationStep, AutomationStepState>>;
   children: ReactNode;
+  canViewHistory?: boolean;
 }) {
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const activeIndex = steps.findIndex((item) => item.key === step);
@@ -94,7 +96,7 @@ export function OcAutomationWorkspace({
         <h1>Sprawdzanie OC</h1>
         <p>Pracuj na jednym etapie. Do pozostałych wrócisz w każdej chwili.</p>
       </div>
-      <a className="oc-history-link" href="/imports">Historia importów <span aria-hidden="true">↗</span></a>
+      {canViewHistory && <a className="oc-history-link" href="/imports">Historia importów <span aria-hidden="true">↗</span></a>}
     </div>
 
     <section className="oc-import-context" aria-label="Bieżący import">

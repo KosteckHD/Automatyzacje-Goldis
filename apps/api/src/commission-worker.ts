@@ -3,7 +3,7 @@ import { randomUUID, createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Queue, Worker, type Job } from "bullmq";
 import IORedis from "ioredis";
-import { QueryTypes } from "sequelize";
+import { QueryTypes, type Transaction } from "sequelize";
 import { validateCommissionEngineResultV1 } from "@goldis/core";
 import { CommissionEngineClient } from "./features/commissions/commission-engine-client";
 import { readCommissionFile } from "./features/commissions/commission-file-store";
@@ -13,10 +13,94 @@ import { assertSequelizeRuntimeDatabaseRole } from "./infrastructure/database";
 
 const queueName = "commission-comparison";
 const maxCombinedWorkbookBytes = 40 * 1024 * 1024;
+const maxExecutionAttempts = 3;
+const maxPublicationAttempts = 10;
 const publisherId = randomUUID();
 type Dispatch = { dispatch_id: string; tenant_id: string; run_id: string; attempt_count: number };
-type RunIdentity = { tenant_id: string; run_id: string; owner_user_id: string; active_attempt_token: string };
+type RunIdentity = { tenant_id: string; run_id: string; owner_user_id: string; active_attempt_token: string; execution_attempt_count: number };
 type RunInput = RunIdentity & { start_date: string; end_date: string; dictionary_version_id: string; snapshot_ciphertext: Buffer; status: string; files: Array<{ file_id: string; source_type: "CRM" | "ASF" | "WARTA"; file_name: string; storage_key: string; sha256: string }> };
+
+/** Read and lock only the current authorization fields needed by the commission worker. */
+export async function commissionExecutionAccessAllowed(
+  transaction: Transaction,
+  tenantId: string,
+  userId: string,
+): Promise<boolean> {
+  const memberships = await sequelize.query<{ role: string; status: string }>(
+    `SELECT role, status FROM tenant_memberships
+      WHERE tenant_id=$1 AND user_id=$2 FOR SHARE`,
+    { bind: [tenantId, userId], type: QueryTypes.SELECT, transaction },
+  );
+  const membership = memberships[0];
+  if (!membership || membership.status !== "active" || membership.role === "auditor") return false;
+
+  const users = await sequelize.query<{ status: string }>(
+    `SELECT status FROM users WHERE user_id=$1 FOR SHARE`,
+    { bind: [userId], type: QueryTypes.SELECT, transaction },
+  );
+  if (users[0]?.status !== "active") return false;
+
+  const tools = await sequelize.query<{ status: string }>(
+    `SELECT status FROM tools WHERE tool_id='commission-comparison' FOR SHARE`,
+    { type: QueryTypes.SELECT, transaction },
+  );
+  if (tools[0]?.status !== "available") return false;
+  if (membership.role === "admin") return true;
+
+  const grants = await sequelize.query<{ can_execute: boolean }>(
+    `SELECT can_execute FROM tool_grants
+      WHERE tenant_id=$1 AND tool_id='commission-comparison' AND user_id=$2 FOR SHARE`,
+    { bind: [tenantId, userId], type: QueryTypes.SELECT, transaction },
+  );
+  return grants[0]?.can_execute === true;
+}
+
+async function hasCurrentCommissionExecutionAccess(tenantId: string, userId: string): Promise<boolean> {
+  return sequelize.transaction((transaction) => commissionExecutionAccessAllowed(transaction, tenantId, userId));
+}
+
+async function failCommissionRunForRevokedAccess(
+  transaction: Transaction,
+  run: Pick<RunIdentity, "tenant_id" | "run_id" | "owner_user_id">,
+  dispatchId: string,
+): Promise<void> {
+  const errorCode = "COMMISSION_EXECUTION_ACCESS_REVOKED";
+  const failed = await sequelize.query<{ run_id: string }>(
+    `UPDATE commission_runs SET status='failed', progress_stage='failed', error_code=$3,
+        execution_lease_until=NULL, finished_at=now()
+      WHERE tenant_id=$1 AND run_id=$2 AND status IN ('queued','running') RETURNING run_id`,
+    { bind: [run.tenant_id, run.run_id, errorCode], type: QueryTypes.SELECT, transaction },
+  );
+  if (failed.length !== 1) return;
+  const failedDispatch = await sequelize.query<{ dispatch_id: string }>(
+    `UPDATE commission_dispatches SET status='failed', last_error_code=$4, updated_at=now()
+      WHERE tenant_id=$1 AND run_id=$2 AND dispatch_id=$3 AND status IN ('publishing','published') RETURNING dispatch_id`,
+    { bind: [run.tenant_id, run.run_id, dispatchId, errorCode], type: QueryTypes.SELECT, transaction },
+  );
+  if (failedDispatch.length !== 1) throw new Error("COMMISSION_DISPATCH_FINALIZATION_CONFLICT");
+  await sequelize.query(
+    `INSERT INTO audit_events (event_id, tenant_id, actor_user_id, action, resource_type, resource_id,
+       outcome, request_ref, metadata, created_at)
+     VALUES ($1,$2,$3,'commission.run.failed','commission_run',$4,'failed',$5,
+       jsonb_build_object('errorCode',$6::text),now())`,
+    { bind: [randomUUID(), run.tenant_id, run.owner_user_id, run.run_id, randomUUID(), errorCode], transaction },
+  );
+}
+
+function isRetryableCommissionError(error: unknown): boolean {
+  const candidate = error && typeof error === "object" && "code" in error && typeof error.code === "string"
+    ? error.code
+    : error instanceof Error ? error.message : "";
+  return new Set([
+    "COMMISSION_ENGINE_NETWORK",
+    "COMMISSION_ENGINE_TIMEOUT",
+    "COMMISSION_ENGINE_UNAVAILABLE",
+    "ENGINE_TIMEOUT",
+    "ENGINE_START_TIMEOUT",
+    "ENGINE_CAPACITY_EXCEEDED",
+    "ENGINE_INPUT_PIPE_UNAVAILABLE",
+  ]).has(candidate);
+}
 
 function secret(name: string): Promise<string> | string {
   const direct = process.env[name];
@@ -66,7 +150,7 @@ export async function publishOutbox(queue: Queue): Promise<void> {
   for (const row of rows) {
     try {
       await queue.add("compare", { dispatchId: row.dispatch_id }, {
-        jobId: `${row.dispatch_id}-${row.attempt_count + 1}`, attempts: 3, backoff: { type: "exponential", delay: 2_000 },
+        jobId: `${row.dispatch_id}-${row.attempt_count + 1}`, attempts: 1,
         removeOnComplete: false, removeOnFail: false,
       });
       await sequelize.query(
@@ -75,12 +159,59 @@ export async function publishOutbox(queue: Queue): Promise<void> {
         { bind: [row.dispatch_id, publisherId] },
       );
     } catch {
-      await sequelize.query(
-        `UPDATE commission_dispatches SET status='pending', next_attempt_at=now()+interval '5 seconds',
-           last_error_code='QUEUE_PUBLISH_FAILED', updated_at=now()
-          WHERE dispatch_id=$1 AND claimed_by=$2 AND status='publishing'`,
-        { bind: [row.dispatch_id, publisherId] },
-      );
+      if (row.attempt_count + 1 < maxPublicationAttempts) {
+        await sequelize.query(
+          `UPDATE commission_dispatches SET status='pending', next_attempt_at=now()+interval '5 seconds',
+             last_error_code='QUEUE_PUBLISH_FAILED', updated_at=now()
+            WHERE dispatch_id=$1 AND claimed_by=$2 AND status='publishing'`,
+          { bind: [row.dispatch_id, publisherId] },
+        );
+        continue;
+      }
+      await sequelize.transaction(async (transaction) => {
+        const references = await sequelize.query<{ tenant_id: string; run_id: string }>(
+          `SELECT tenant_id, run_id FROM commission_dispatches
+            WHERE dispatch_id=$1 AND claimed_by=$2 AND status='publishing'`,
+          { bind: [row.dispatch_id, publisherId], type: QueryTypes.SELECT, transaction },
+        );
+        if (!references.length) return;
+        const current = await sequelize.query<{ owner_user_id: string }>(
+          `SELECT owner_user_id FROM commission_runs
+            WHERE tenant_id=$1 AND run_id=$2
+              AND (status='queued' OR (status='running' AND execution_lease_until < now()))
+            FOR UPDATE`,
+          { bind: [references[0].tenant_id, references[0].run_id], type: QueryTypes.SELECT, transaction },
+        );
+        if (!current.length) return;
+        const dispatch = await sequelize.query<{ dispatch_id: string }>(
+          `SELECT dispatch_id FROM commission_dispatches
+            WHERE dispatch_id=$1 AND claimed_by=$2 AND status='publishing' FOR UPDATE`,
+          { bind: [row.dispatch_id, publisherId], type: QueryTypes.SELECT, transaction },
+        );
+        if (!dispatch.length) return;
+        const failedRun = await sequelize.query<{ run_id: string }>(
+          `UPDATE commission_runs SET status='failed', progress_stage='failed', error_code='QUEUE_PUBLISH_RETRY_LIMIT',
+             execution_lease_until=NULL, finished_at=now()
+            WHERE tenant_id=$1 AND run_id=$2
+              AND (status='queued' OR (status='running' AND execution_lease_until < now()))
+            RETURNING run_id`,
+          { bind: [references[0].tenant_id, references[0].run_id], type: QueryTypes.SELECT, transaction },
+        );
+        if (!failedRun.length) return;
+        const failedDispatch = await sequelize.query<{ dispatch_id: string }>(
+          `UPDATE commission_dispatches SET status='failed', last_error_code='QUEUE_PUBLISH_RETRY_LIMIT', updated_at=now()
+            WHERE dispatch_id=$1 AND claimed_by=$2 AND status='publishing' RETURNING dispatch_id`,
+          { bind: [row.dispatch_id, publisherId], type: QueryTypes.SELECT, transaction },
+        );
+        if (!failedDispatch.length) throw new Error("COMMISSION_DISPATCH_FINALIZATION_CONFLICT");
+        await sequelize.query(
+          `INSERT INTO audit_events (event_id, tenant_id, actor_user_id, action, resource_type, resource_id,
+             outcome, request_ref, metadata, created_at)
+           VALUES ($1,$2,$3,'commission.run.failed','commission_run',$4,'failed',$5,
+             jsonb_build_object('errorCode',$6::text),now())`,
+          { bind: [randomUUID(), references[0].tenant_id, current[0].owner_user_id, references[0].run_id, randomUUID(), "QUEUE_PUBLISH_RETRY_LIMIT"], transaction },
+        );
+      });
     }
   }
 }
@@ -88,7 +219,8 @@ export async function publishOutbox(queue: Queue): Promise<void> {
 async function readRunInput(dispatchId: string): Promise<RunInput | null> {
   const rows = await sequelize.query<RunInput>(
     `SELECT run.tenant_id, run.run_id, run.owner_user_id, run.start_date::text, run.end_date::text,
-            run.dictionary_version_id, run.active_attempt_token, run.status, dictionary.snapshot_ciphertext,
+            run.dictionary_version_id, run.active_attempt_token, run.execution_attempt_count,
+            run.status, dictionary.snapshot_ciphertext,
             COALESCE(json_agg(json_build_object('file_id', file.file_id, 'source_type', file.source_type,
               'file_name', file.file_name, 'storage_key', file.storage_key, 'sha256', file.sha256)
               ORDER BY file.source_type, file.uploaded_at) FILTER (WHERE file.file_id IS NOT NULL), '[]'::json) AS files
@@ -99,7 +231,8 @@ async function readRunInput(dispatchId: string): Promise<RunInput | null> {
        JOIN commission_files file ON file.tenant_id=member.tenant_id AND file.file_id=member.file_id AND file.deleted_at IS NULL
       WHERE dispatch.dispatch_id=$1 AND dispatch.status IN ('publishing','published') AND run.status IN ('running','cancel_requested')
       GROUP BY run.tenant_id, run.run_id, run.owner_user_id, run.start_date, run.end_date,
-        run.dictionary_version_id, run.active_attempt_token, run.status, dictionary.snapshot_ciphertext`,
+        run.dictionary_version_id, run.active_attempt_token, run.execution_attempt_count,
+        run.status, dictionary.snapshot_ciphertext`,
     { bind: [dispatchId], type: QueryTypes.SELECT },
   );
   return rows[0] ?? null;
@@ -114,8 +247,9 @@ export async function claimRunExecution(dispatchId: string): Promise<RunIdentity
     );
     const reference = references[0];
     if (!reference) return null;
-    const rows = await sequelize.query<{ tenant_id: string; run_id: string; owner_user_id: string; status: string; active_attempt_token: string | null; execution_lease_until: Date | null }>(
-      `SELECT tenant_id, run_id, owner_user_id, status, active_attempt_token, execution_lease_until
+    const rows = await sequelize.query<{ tenant_id: string; run_id: string; owner_user_id: string; status: string; active_attempt_token: string | null; execution_lease_active: boolean; execution_attempt_count: number }>(
+      `SELECT tenant_id, run_id, owner_user_id, status, active_attempt_token,
+              execution_lease_until > now() AS execution_lease_active, execution_attempt_count
          FROM commission_runs WHERE tenant_id=$1 AND run_id=$2 FOR UPDATE`,
       { bind: [reference.tenant_id, reference.run_id], type: QueryTypes.SELECT, transaction },
     );
@@ -128,10 +262,11 @@ export async function claimRunExecution(dispatchId: string): Promise<RunIdentity
     );
     if (!dispatchRows[0] || !["publishing", "published"].includes(dispatchRows[0].status)) return null;
     if (row.status === "cancel_requested") {
-      if (row.execution_lease_until && new Date(row.execution_lease_until).getTime() > Date.now()) return null;
+      if (row.execution_lease_active) return null;
       const cancelled = await sequelize.query<{ run_id: string }>(
         `UPDATE commission_runs SET status='cancelled', progress_stage='cancelled', execution_lease_until=NULL, finished_at=now()
-          WHERE tenant_id=$1 AND run_id=$2 AND status='cancel_requested' AND active_attempt_token IS NOT DISTINCT FROM $3 RETURNING run_id`,
+          WHERE tenant_id=$1 AND run_id=$2 AND status='cancel_requested' AND active_attempt_token IS NOT DISTINCT FROM $3
+            AND (execution_lease_until IS NULL OR execution_lease_until < now()) RETURNING run_id`,
         { bind: [row.tenant_id, row.run_id, row.active_attempt_token], type: QueryTypes.SELECT, transaction },
       );
       if (cancelled.length !== 1) return null;
@@ -149,15 +284,45 @@ export async function claimRunExecution(dispatchId: string): Promise<RunIdentity
       return null;
     }
     if (!(row.status === "queued" || row.status === "running")) return null;
-    const claimed = await sequelize.query<{ run_id: string }>(
+    if (row.status === "running" && row.execution_lease_active) return null;
+    if (!await commissionExecutionAccessAllowed(transaction, row.tenant_id, row.owner_user_id)) {
+      await failCommissionRunForRevokedAccess(transaction, row, dispatchId);
+      return null;
+    }
+    if (row.execution_attempt_count >= maxExecutionAttempts) {
+      const failed = await sequelize.query<{ run_id: string }>(
+        `UPDATE commission_runs SET status='failed', progress_stage='failed', error_code='COMMISSION_RETRY_LIMIT_EXCEEDED',
+           execution_lease_until=NULL, finished_at=now()
+          WHERE tenant_id=$1 AND run_id=$2 AND status IN ('queued','running') RETURNING run_id`,
+        { bind: [row.tenant_id, row.run_id], type: QueryTypes.SELECT, transaction },
+      );
+      if (!failed.length) return null;
+      await sequelize.query(
+        `UPDATE commission_dispatches SET status='failed', last_error_code='COMMISSION_RETRY_LIMIT_EXCEEDED', updated_at=now()
+          WHERE tenant_id=$1 AND run_id=$2 AND status IN ('publishing','published')`,
+        { bind: [row.tenant_id, row.run_id], transaction },
+      );
+      await sequelize.query(
+        `INSERT INTO audit_events (event_id, tenant_id, actor_user_id, action, resource_type, resource_id,
+           outcome, request_ref, metadata, created_at)
+         VALUES ($1,$2,$3,'commission.run.failed','commission_run',$4,'failed',$5,
+           jsonb_build_object('errorCode',$6::text),now())`,
+        { bind: [randomUUID(), row.tenant_id, row.owner_user_id, row.run_id, randomUUID(), "COMMISSION_RETRY_LIMIT_EXCEEDED"], transaction },
+      );
+      return null;
+    }
+    const claimed = await sequelize.query<{ run_id: string; execution_attempt_count: number }>(
       `UPDATE commission_runs SET status='running', progress_stage='reading_files',
-          active_attempt_token=$3, execution_lease_until=now()+interval '90 seconds', started_at=COALESCE(started_at,now())
+          active_attempt_token=$3, execution_attempt_count=execution_attempt_count+1,
+          execution_lease_until=now()+interval '90 seconds', started_at=COALESCE(started_at,now())
         WHERE tenant_id=$1 AND run_id=$2 AND
-          (status='queued' OR (status='running' AND (execution_lease_until IS NULL OR execution_lease_until < now()))) RETURNING run_id`,
+          (status='queued' OR (status='running' AND (execution_lease_until IS NULL OR execution_lease_until < now())))
+        RETURNING run_id, execution_attempt_count`,
       { bind: [row.tenant_id, row.run_id, attemptToken], type: QueryTypes.SELECT, transaction },
     );
     return claimed.length === 1
-      ? { tenant_id: row.tenant_id, run_id: row.run_id, owner_user_id: row.owner_user_id, active_attempt_token: attemptToken }
+      ? { tenant_id: row.tenant_id, run_id: row.run_id, owner_user_id: row.owner_user_id,
+          active_attempt_token: attemptToken, execution_attempt_count: claimed[0].execution_attempt_count }
       : null;
   });
 }
@@ -166,7 +331,10 @@ function hash(bytes: Uint8Array): string { return createHash("sha256").update(by
 
 export async function markFailure(input: RunIdentity, dispatchId: string, error: unknown, terminal: boolean): Promise<void> {
   const message = error instanceof Error ? error.message : "COMMISSION_ENGINE_FAILED";
-  const code = /^[A-Z0-9_]{1,64}$/.test(message) ? message : "COMMISSION_ENGINE_FAILED";
+  const candidate = error && typeof error === "object" && "code" in error && typeof error.code === "string"
+    ? error.code
+    : message;
+  const code = /^[A-Z0-9_]{1,64}$/.test(candidate) ? candidate : "COMMISSION_ENGINE_FAILED";
   let shouldRetry = false;
   await sequelize.transaction(async (transaction) => {
     const current = await sequelize.query<{ status: string; active_attempt_token: string | null }>(
@@ -206,7 +374,7 @@ export async function markFailure(input: RunIdentity, dispatchId: string, error:
     if (!dispatch[0] || !["publishing", "published"].includes(dispatch[0].status)) return;
     const nextStatus = terminal ? "failed" : "queued";
     const changed = await sequelize.query<{ run_id: string }>(
-      `UPDATE commission_runs SET status=$4, progress_stage=$4,
+      `UPDATE commission_runs SET status=$4::varchar, progress_stage=$4::varchar,
           error_code=CASE WHEN $4='failed' THEN $5 ELSE NULL END,
           execution_lease_until=NULL, finished_at=CASE WHEN $4='failed' THEN now() ELSE NULL END
         WHERE tenant_id=$1 AND run_id=$2 AND active_attempt_token=$3 AND status='running' RETURNING run_id`,
@@ -232,7 +400,7 @@ export async function markFailure(input: RunIdentity, dispatchId: string, error:
     if (!terminal) return;
     await sequelize.query(
       `INSERT INTO audit_events (event_id, tenant_id, actor_user_id, action, resource_type, resource_id, outcome, request_ref, metadata, created_at)
-       VALUES ($1,$2,$3,'commission.run.failed','commission_run',$4,'failed',$5,jsonb_build_object('errorCode',$6),now())`,
+       VALUES ($1,$2,$3,'commission.run.failed','commission_run',$4,'failed',$5,jsonb_build_object('errorCode',$6::text),now())`,
       { bind: [randomUUID(), input.tenant_id, input.owner_user_id, input.run_id, randomUUID(), code], transaction },
     );
   });
@@ -273,7 +441,7 @@ export async function commitRunResult(
   ciphertext: Buffer,
   bytes: Buffer,
   summary: Record<string, number>,
-): Promise<"completed" | "cancelled" | "obsolete"> {
+): Promise<"completed" | "cancelled" | "obsolete" | "access_revoked"> {
   return sequelize.transaction(async (transaction) => {
     const lockedRun = await sequelize.query<{ status: string; active_attempt_token: string | null }>(
       `SELECT status, active_attempt_token FROM commission_runs
@@ -318,6 +486,10 @@ export async function commitRunResult(
       { bind: [input.tenant_id, input.run_id, attemptToken], type: QueryTypes.SELECT, transaction },
     );
     if (lease.length !== 1) return "obsolete";
+    if (!await commissionExecutionAccessAllowed(transaction, input.tenant_id, input.owner_user_id)) {
+      await failCommissionRunForRevokedAccess(transaction, input, dispatchId);
+      return "access_revoked";
+    }
     const finalStatus = summary.missing_policies > 0 || summary.candidate_policies > 0 || summary.wrong_rate_rows > 0 || summary.unverified_rate_rows > 0 ? "completed_with_findings" : "completed";
     const completed = await sequelize.query<{ run_id: string }>(
       `UPDATE commission_runs SET status=$4, progress_stage='completed', counters=$5::jsonb, result_sha256=$6, error_code=NULL, finished_at=now(),
@@ -366,7 +538,7 @@ async function processJob(job: Job<{ dispatchId: string }>, crypto: ArtifactCryp
       decryptStoredArtifactBytes(input.dictionary_version_id, input.snapshot_ciphertext, crypto).bytes.toString("utf8"),
     ) as Record<string, unknown>;
   } catch (error) {
-    const terminal = job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
+    const terminal = !isRetryableCommissionError(error) || claim.execution_attempt_count >= maxExecutionAttempts;
     await markFailure(claim, dispatchId, error, terminal);
     return;
   }
@@ -405,6 +577,9 @@ async function processJob(job: Job<{ dispatchId: string }>, crypto: ArtifactCryp
   }, 20_000);
   try {
     for (const file of input.files) {
+      if (!await hasCurrentCommissionExecutionAccess(input.tenant_id, input.owner_user_id)) {
+        throw new Error("COMMISSION_EXECUTION_ACCESS_REVOKED");
+      }
       const bytes = await readCommissionFile(file.file_id, file.storage_key, crypto);
       totalWorkbookBytes += bytes.byteLength;
       if (totalWorkbookBytes > maxCombinedWorkbookBytes) throw new Error("COMMISSION_INPUT_TOTAL_SIZE_LIMIT");
@@ -421,7 +596,7 @@ async function processJob(job: Job<{ dispatchId: string }>, crypto: ArtifactCryp
     const summary = result.summary as Record<string, number>;
     await commitRunResult(claim, dispatchId, attemptToken, ciphertext, bytes, summary);
   } catch (error) {
-    const terminal = job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
+    const terminal = !isRetryableCommissionError(error) || claim.execution_attempt_count >= maxExecutionAttempts;
     await markFailure(claim, dispatchId, error, terminal);
     return;
   } finally {
@@ -456,9 +631,12 @@ export async function startCommissionWorker(): Promise<void> {
   process.once("SIGTERM", () => { stopping = true; });
   process.once("SIGINT", () => { stopping = true; });
   worker.on("failed", async (job, error) => {
-    if (!job || job.attemptsMade < (job.opts.attempts ?? 1)) return;
+    if (!job) return;
     const input = await readRunInput(job.data.dispatchId).catch(() => null);
-    if (input) await markFailure(input, job.data.dispatchId, error, true).catch(() => undefined);
+    if (input) {
+      const terminal = !isRetryableCommissionError(error) || input.execution_attempt_count >= maxExecutionAttempts;
+      await markFailure(input, job.data.dispatchId, error, terminal).catch(() => undefined);
+    }
   });
   while (!stopping) {
     await publishOutbox(queue).catch(() => undefined);

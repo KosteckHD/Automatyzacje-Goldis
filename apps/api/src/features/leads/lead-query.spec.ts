@@ -21,6 +21,7 @@ test("normalizes one shared lead scope and preserves the legacy cursor payload",
     {
       scope: "mine",
       contactStatus: "not_contacted",
+      phoneFilter: null,
       resultSetId,
       search: "Firma",
       limit: 25,
@@ -37,6 +38,8 @@ test("rejects malformed or repeated known query parameters instead of widening t
     { scope: ["mine", "pool"] },
     { scope: "everything" },
     { contactStatus: "finished" },
+    { phoneFilter: "unknown" },
+    { phoneFilter: ["any", "none"] },
     { resultSetId: "not-a-uuid" },
     { search: "x".repeat(121) },
     { cursor: "%%%" },
@@ -59,8 +62,17 @@ test("escapes SQL wildcard characters and shares the restrictive ACL predicate",
   assert.match(predicate, /source_owner_user_id <> lead\.assigned_to_user_id/);
   assert.match(predicate, /lead\.assigned_to_user_id = :userId/);
   assert.match(predicate, /contactStatus/);
+  assert.match(predicate, /jsonb_array_elements\(lead\.contact_data\)/);
   assert.match(predicate, /resultSetId/);
   assert.match(predicate, /search/);
+});
+
+test("normalizes each phone availability filter", () => {
+  for (const phoneFilter of ["any", "mobile", "phone", "none"]) {
+    const query = normalizeLeadQuery({ scope: "mine", phoneFilter });
+    assert.equal(query.phoneFilter, phoneFilter);
+    assert.equal(leadScopeReplacements({ tenantId: "tenant", userId: "user" }, query).phoneFilter, phoneFilter);
+  }
 });
 
 

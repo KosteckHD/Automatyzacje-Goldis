@@ -11,6 +11,11 @@ const adminId = "11111111-1111-4111-8111-111111111111";
 const operatorId = "22222222-2222-4222-8222-222222222222";
 const user101Id = "99999999-9999-4999-8999-999999999999";
 const toolId = "oc-policy-verification";
+const comparisonToolId = "commission-comparison";
+const grantFixtures = [
+  { toolId, displayName: "Weryfikacja polis OC", status: "available", canDiscover: false, canExecute: false, canViewResults: true, canDownloadResults: false, version: 3 },
+  { toolId: comparisonToolId, displayName: "Porównywarka prowizji", status: "available", canDiscover: false, canExecute: false, canViewResults: false, canDownloadResults: false, version: 0 },
+];
 const interventionId = "44444444-4444-4444-8444-444444444444";
 const interventionPageTwoId = "88888888-8888-4888-8888-888888888888";
 const userRoleOverrides = new Map();
@@ -71,6 +76,7 @@ async function main() {
     const writes = [];
     const reads = [];
     const pageRequests = [];
+    const savedGrants = new Map();
     page.on("pageerror", (error) => pageErrors.push(error.message));
     await page.route("**/api/**", async (route) => {
       const request = route.request();
@@ -94,7 +100,7 @@ async function main() {
           ? { items: [allUsers[allUsers.length - 1]], nextCursor: null }
           : { items: searched ?? firstHundredUsers.map((user) => ({ ...user, role: userRoleOverrides.get(user.userId) ?? user.role, status: userStatusOverrides.get(user.userId) ?? user.status })), nextCursor: searched ? null : "users-page-2" };
       }
-      else if (path === "/api/admin/tools" || path === "/api/tools") body = { items: [{ toolId, displayName: "Weryfikacja polis OC", description: "synthetic", status: "available" }] };
+      else if (path === "/api/admin/tools" || path === "/api/tools") body = { items: grantFixtures.map(({ toolId, displayName, status }) => ({ toolId, displayName, status })) };
       else if (path === "/api/admin/runtime") body = {
         build: { version: "0.1.0-test", commit: "abcdef123456", imageDigest: null },
         schema: { migrationCount: 29, latestMigration: "029-registry-result-cache", version: "029" },
@@ -135,7 +141,7 @@ async function main() {
         body = { userId, role: userRoleOverrides.get(userId) ?? user?.role ?? "operator",
           canDeleteData: deletionGrantOverrides.get(userId) ?? false,
           deletionGrantVersion: deletionGrantVersions.get(userId) ?? 0,
-          items: [{ toolId, displayName: "Weryfikacja polis OC", status: "available", canDiscover: true, canExecute: false, canViewResults: true, canDownloadResults: false, version: 3 }] };
+          items: grantFixtures.map((grant) => ({ ...grant, ...savedGrants.get(`${userId}/${grant.toolId}`) })) };
       }
       else if (/\/users\/[0-9a-f-]+\/sessions$/.test(path)) body = { items: [{ sessionId: "55555555-5555-4555-8555-555555555555", createdAt: "2026-10-02T07:00:00.000Z", lastSeenAt: "2026-10-02T08:00:00.000Z", expiresAt: "2026-10-02T15:00:00.000Z", revokedAt: null, browserLabel: "Chrome · Windows", isCurrent: false }] };
       else if (method === "GET" && /\/admin\/tools\/[^/]+\/settings$/.test(path)) body = { enabledForNewRuns: true, maxNewRunsPerHour: 5, allowedLocalStart: "08:00:00", allowedLocalEnd: "18:00:00", timezone: "Europe/Warsaw", version: 2, updatedAt: "2026-10-02T08:00:00.000Z" };
@@ -159,6 +165,20 @@ async function main() {
         writes.push({ path, method, headers: request.headers(), payload: request.postDataJSON() });
         userRoleOverrides.set(path.split("/").at(-2), request.postDataJSON().role);
         body = { ok: true };
+      }
+      else if (method === "PUT" && /\/admin\/users\/[0-9a-f-]+\/grants\/[^/]+$/.test(path)) {
+        const [userId, , toolId] = path.split("/").slice(-3);
+        const grantKey = `${userId}/${toolId}`;
+        const payload = request.postDataJSON();
+        const { canDiscover, canExecute, canViewResults, canDownloadResults, expectedVersion } = payload;
+        writes.push({ path, method, headers: request.headers(), payload });
+        const current = savedGrants.get(grantKey) ?? grantFixtures.find((grant) => grant.toolId === toolId);
+        if (expectedVersion !== current?.version) { status = 409; body = { message: "Uprawnienia zmieniły się w innej sesji" }; }
+        else {
+          const saved = { canDiscover: canDiscover || canExecute, canExecute, canViewResults, canDownloadResults, version: current.version + 1 };
+          savedGrants.set(grantKey, saved);
+          body = { userId, toolId, ...saved, unassignedInterventions: 0 };
+        }
       }
       else if (method === "PUT" && /\/admin\/users\/[0-9a-f-]+\/deletion-grant$/.test(path)) {
         const userId = path.split("/").at(-2);
@@ -203,17 +223,29 @@ async function main() {
     assert.match(visibleBudget, /Europe\/Warsaw/, "panel jawnie pokazuje strefę resetu limitu");
     await adminNav.getByRole("link", { name: "Dostępy do narzędzi" }).click();
     await page.locator("label.admin-field").filter({ hasText: /^Użytkownik/ }).locator("select").selectOption(operatorId);
-    const execute = page.getByLabel("Uruchamianie");
+    const ocGrant = page.getByRole("group", { name: /^Weryfikacja polis OC/ });
+    const comparisonGrant = page.getByRole("group", { name: /^Porównywarka prowizji.*commission-comparison/ });
+    const execute = ocGrant.getByLabel("Uruchamianie");
+    const visibility = ocGrant.getByLabel("Widoczność");
+    const comparisonDownload = comparisonGrant.getByLabel("Pobieranie plików");
     await execute.waitFor({ state: "visible" });
+    assert.equal(await visibility.isChecked(), false);
     await execute.check();
-    await page.getByRole("button", { name: "Zapisz grant", exact: true }).click();
+    assert.equal(await visibility.isChecked(), true, "uruchamianie od razu zaznacza widoczność");
+    assert.equal(await visibility.isDisabled(), true, "widoczność jest wymagana przy włączonym uruchamianiu");
+    await comparisonDownload.check();
+    await ocGrant.getByRole("button", { name: "Zapisz grant", exact: true }).click();
     await confirmCurrentPassword(page);
     await page.getByRole("status").filter({ hasText: "Uprawnienia zapisane" }).waitFor({ state: "visible" });
+    await ocGrant.getByText("Wersja 4", { exact: true }).waitFor({ state: "visible" });
+    assert.equal(await execute.isChecked(), true, "uruchamianie zachowuje zapisany stan");
+    assert.equal(await comparisonDownload.isChecked(), true, "zapis jednego narzędzia zachowuje zmiany przy drugim");
     const grantWrite = writes.find((item) => item.path.endsWith(`/users/${operatorId}/grants/${toolId}`) && item.method === "PUT");
     assert.equal(grantWrite?.payload.expectedVersion, 3, "zapis grantu używa wersji CAS");
+    assert.equal(grantWrite?.payload.canDiscover, true, "payload zapisu uwzględnia wymaganą widoczność");
     assert.equal(grantWrite?.headers["x-csrf-token"], csrfToken, "grant zawiera CSRF");
 
-    const revokeGrant = page.getByRole("button", { name: "Cofnij dostęp" });
+    const revokeGrant = ocGrant.getByRole("button", { name: "Cofnij dostęp" });
     await revokeGrant.click();
     const grantDialog = page.getByRole("alertdialog");
     await grantDialog.waitFor({ state: "visible" });

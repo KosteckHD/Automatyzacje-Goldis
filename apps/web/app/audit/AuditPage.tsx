@@ -198,7 +198,7 @@ export default function AuditPage() {
   const reviewer = session?.role === "reviewer";
 
   return <main className="history-page">
-    <header className="history-topbar"><a className="history-brand" href="/" aria-label="Goldis — katalog"><GoldisLogo variant="header" /><span>Goldis · Platforma automatyzacji</span></a><nav aria-label="Platforma"><a href="/">Katalog</a>{(session?.role === "admin" || session?.role === "manager" || session?.role === "reviewer") && <><a href="/imports">Importy</a><a href="/runs">Zadania</a><a href="/results">Wyniki</a></>}{permittedRole && <a href="/audit" aria-current="page">Audyt</a>}<a href="/account">Moje konto</a></nav></header>
+    <header className="history-topbar"><a className="history-brand" href="/" aria-label="Goldis — katalog"><GoldisLogo variant="header" /><span>Goldis · Platforma automatyzacji</span></a><nav aria-label="Platforma"><a href="/">Katalog</a>{(session?.role === "admin" || session?.role === "manager" || session?.role === "reviewer") && <>{session?.role === "admin" && <><a href="/imports">Importy</a><a href="/runs">Zadania</a></>}<a href="/results">Wyniki</a></>}{permittedRole && <a href="/audit" aria-current="page">Audyt</a>}<a href="/account">Moje konto</a></nav></header>
     <section className="history-content audit-content">
       <p className="eyebrow">PLATFORMA / BEZPIECZEŃSTWO</p><h1>Dziennik audytu</h1>
       <p className="history-lede">Przeszukuj zdarzenia organizacji. Wpisy nie zawierają treści plików ani danych formularzy.</p>

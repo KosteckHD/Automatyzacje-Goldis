@@ -339,6 +339,10 @@ async function main() {
     ...roleEnvironment,
     DATABASE_URL: buildRoleUrl(adminUrl.toString(), databaseName, "goldis_api", passwords.goldis_api),
   });
+  runNodeScript("apps/api/scripts/commission-worker-access-smoke.cjs", {
+    ...roleEnvironment,
+    DATABASE_URL: roleEnvironment.COMMISSION_DATABASE_URL,
+  });
   runNodeScript("apps/api/scripts/security-resource-scope-db-smoke.cjs", {
     ...roleEnvironment,
     DATABASE_URL: buildRoleUrl(adminUrl.toString(), databaseName, "goldis_api", passwords.goldis_api),

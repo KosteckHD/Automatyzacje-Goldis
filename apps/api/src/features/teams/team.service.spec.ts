@@ -71,3 +71,36 @@ test("TeamService normalizes a valid search and formats repository rows", async 
     hasVerifiedRecoveryEmail: false,
   });
 });
+
+test("commission access grants and revokes the capabilities needed for the complete workflow", async (t) => {
+  const previousKey = process.env.PRIVILEGED_ACTION_BINDING_KEY;
+  process.env.PRIVILEGED_ACTION_BINDING_KEY = "synthetic-privileged-action-binding-key-32-bytes";
+  t.after(() => { if (previousKey === undefined) delete process.env.PRIVILEGED_ACTION_BINDING_KEY; else process.env.PRIVILEGED_ACTION_BINDING_KEY = previousKey; });
+  const target = "11111111-1111-4111-8111-111111111111";
+  const actor = { tenantId: "tenant-a", userId: "manager", role: "manager", sessionId: "session" } as never;
+  const grants = new Map<string, any>();
+  const auditEvents: any[] = [];
+  const repository = {
+    transaction: async (fn: (transaction: object) => unknown) => fn({}),
+    lockManagerChanges: async () => ({ user: { status: "active", credentialRevision: 1 }, membership: {}, session: { expiresAt: new Date(Date.now() + 100000), credentialRevision: 1 } }),
+    findEmployeeMembership: async (tenant: string) => tenant === "tenant-a" ? { status: "active" } : null,
+    findTool: async (id: string) => ({ displayName: id }),
+    findGrant: async (tenant: string, user: string, tool: string) => grants.get(`${tenant}:${user}:${tool}`),
+    buildGrant: (value: object) => ({ ...value }),
+    saveGrant: async (grant: any) => { grants.set(`${grant.tenantId}:${grant.userId}:${grant.toolId}`, grant); },
+  } as unknown as TeamRepository;
+  const persistence = { consume: async () => ({ kind: "execute", confirmationId: "confirmation" }), complete: async () => undefined };
+  const service = new TeamService({ record: async (event: unknown) => { auditEvents.push(event); } } as never, repository, persistence as never);
+  const input = { toolId: "commission-comparison", canExecute: true, expectedVersion: 0, confirmationToken: `22222222-2222-4222-8222-222222222222.${"a".repeat(40)}`, idempotencyKey: "33333333-3333-4333-8333-333333333333" };
+  await service.setAccess(actor, target, input);
+  const grant = grants.get(`tenant-a:${target}:commission-comparison`);
+  assert.deepEqual([grant.canDiscover, grant.canExecute, grant.canViewResults, grant.canDownloadResults, grant.version], [true, true, true, true, 1]);
+  assert.equal((await service.access(actor, target, "commission-comparison")).resultsShared, false);
+  await assert.rejects(service.setAccess(actor, target, input));
+  await service.setAccess(actor, target, { ...input, canExecute: false, expectedVersion: 1 });
+  assert.deepEqual([grant.canDiscover, grant.canExecute, grant.canViewResults, grant.canDownloadResults, grant.version], [false, false, false, false, 2]);
+  assert.equal(grants.has(`tenant-a:${target}:oc-policy-verification`), false);
+  assert.equal(auditEvents.length, 2);
+  await assert.rejects(service.access({ tenantId: "tenant-b" } as never, target, "commission-comparison"));
+  await assert.rejects(service.access(actor, target, "other-tool"), BadRequestException);
+});

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent, type KeyboardEvent } from "react";
 import EnrichmentReviewPanel from "./enrichment-review";
 import ImportPreparationPanel from "./import-preparation-panel";
 import RunSubmissionLauncher from "./run-submission-launcher";
@@ -11,6 +11,7 @@ import SpotlightCard from "../components/react-bits/SpotlightCard";
 import { RunStepper } from "../components/tools/RunStepper";
 import { automationReasonLabels, runOutcomeLabel } from "./lib/run-outcome";
 import { automationStepUrl, OcAutomationWorkspace, readAutomationStep, type AutomationStep } from "./tools/oc-policy-verification/automation-workspace";
+import { SavedImports, savedImportDragType, savedImportHref } from "./tools/oc-policy-verification/SavedImports";
 import { deriveAutomationFlow, type AutomationPreviewState } from "./tools/oc-policy-verification/automation-flow";
 import { automationDraftStorageKey, clearAutomationDraft, type AutomationDraftIdentity } from "./tools/oc-policy-verification/automation-draft";
 import { sanitizeAppReturnTo } from "./lib/return-to";
@@ -203,12 +204,14 @@ function SmsDialog({ challenge, runId, csrfToken, onAccepted, onRefresh, onUnaut
   </div>;
 }
 
-function OcExcelUploadPanel({ file, working, onChooseFile, onRemoveFile, onSubmit }: {
+function OcExcelUploadPanel({ file, working, onChooseFile, onRemoveFile, onSubmit, canViewResults, onUnauthorized }: {
+  canViewResults: boolean;
   file: File | null;
   working: boolean;
   onChooseFile: (file: File | null) => void;
   onRemoveFile: () => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  onUnauthorized: () => void;
 }) {
   const [dragOver, setDragOver] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -223,16 +226,42 @@ function OcExcelUploadPanel({ file, working, onChooseFile, onRemoveFile, onSubmi
     if (inputRef.current) inputRef.current.value = "";
   }
 
+  function handleDragOver(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    const { types } = event.dataTransfer;
+    const acceptsDrop = !working && (types.includes("Files") || (canViewResults && types.includes(savedImportDragType)));
+    event.dataTransfer.dropEffect = acceptsDrop ? "copy" : "none";
+    setDragOver(acceptsDrop);
+  }
+
+  function handleDrop(event: DragEvent<HTMLDivElement>) {
+    event.preventDefault();
+    setDragOver(false);
+    if (working) return;
+    const { dataTransfer } = event;
+    if (canViewResults && dataTransfer.types.includes(savedImportDragType)) {
+      const id = dataTransfer.getData(savedImportDragType);
+      if (/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)) window.location.assign(savedImportHref(id));
+      return;
+    }
+    const candidate = dataTransfer.files[0];
+    if (candidate) takeFile(candidate);
+  }
+
   return <SpotlightCard className="card upload-card" spotlightColor="rgba(217, 182, 95, 0.12)">
-    <div className="section-head"><div><p className="eyebrow">KROK 01 / DANE WEJŚCIOWE</p><h2>Dodaj bazę transportową</h2></div><span className="file-mark">.xlsx</span></div>
-    <p>Arkusz „Realizacja” powinien zawierać nazwę firmy i NIP lub REGON. Oryginalny plik pozostaje bez zmian. Import sprawdza strukturę i nie uruchamia portali.</p>
-    <p>Masz już plik w systemie? <a href="/imports">Wybierz zapisany import z historii</a> i kontynuuj pracę bez ponownego przesyłania pliku.</p>
+    <p className="oc-upload-intro">Arkusz „Realizacja” powinien zawierać nazwę firmy i NIP lub REGON. Import sprawdza strukturę i nie uruchamia portali.</p>
     <form className="oc-upload-form" onSubmit={onSubmit}>
-      <div className={`oc-upload-dropzone${dragOver ? " is-dragging" : ""}`} onDragEnter={(event) => { event.preventDefault(); setDragOver(true); }} onDragOver={(event) => { event.preventDefault(); setDragOver(true); }} onDragLeave={(event) => { event.preventDefault(); if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragOver(false); }} onDrop={(event) => { event.preventDefault(); setDragOver(false); takeFile(event.dataTransfer.files?.[0] ?? null); }}>
-        <svg className="oc-upload-icon" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 21V4m0 0L9.5 10.5M16 4l6.5 6.5M5 20v7h22v-7" /></svg>
-        <strong>Przeciągnij plik tutaj</strong>
-        <span>lub wybierz z dysku</span>
-        <label className="oc-upload-browse"><span>Wybierz plik</span><input ref={inputRef} type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" aria-label="Wybierz plik Excel" onChange={(event) => takeFile(event.target.files?.[0] ?? null)} /></label>
+      <div className="oc-upload-sources">
+        <div className={`oc-upload-dropzone${dragOver ? " is-dragging" : ""}`} onDragEnter={handleDragOver} onDragOver={handleDragOver}
+          onDragLeave={(event) => {
+            if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDragOver(false);
+          }} onDrop={handleDrop}>
+          <svg className="oc-upload-icon" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 21V4m0 0L9.5 10.5M16 4l6.5 6.5M5 20v7h22v-7" /></svg>
+          <strong>Przeciągnij plik tutaj</strong>
+          <span>lub wybierz z dysku</span>
+          <label className="oc-upload-browse"><span>Wybierz plik</span><input ref={inputRef} type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" aria-label="Wybierz plik Excel" disabled={working} onChange={(event) => takeFile(event.target.files?.[0] ?? null)} /></label>
+        </div>
+        {canViewResults && <SavedImports canDrag working={working} onUnauthorized={onUnauthorized} />}
       </div>
       {file && <div className="oc-upload-file" aria-live="polite">
         <span className="oc-upload-file-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v5h5M9 13h6M9 17h4" /></svg></span>
@@ -327,6 +356,7 @@ export default function Workspace({ mode = "catalog", initialImportId = null }: 
     ? automationStatusMessage(automationHealthState.status, automationHealth, automationHealthState.message)
     : automationHealth.automationReady ? null : automationStatusMessage(automationHealthState.status, automationHealth);
   const canManageRuns = userRole === "admin" || userRole === "manager";
+  const showCompanyPool = userRole !== null && userRole !== "operator";
   const handleSessionExpired = useCallback(() => {
     setAuthenticated(false);
     setMobileNavOpen(false);
@@ -1201,7 +1231,7 @@ export default function Workspace({ mode = "catalog", initialImportId = null }: 
         </article>;
       })}</div>
       {!catalogItems.length && !catalogError && <p className="history-empty">Brak narzędzi z dostępem. Skontaktuj się z administratorem organizacji.</p>}
-      {catalogItems.some((tool) => tool.access.canViewResults) && <nav className="platform-history-links" aria-label="Historie"><a href="/imports">{uiLabels.importHistory}</a><a href="/runs">{uiLabels.runs}</a><a href="/results/oc-policy-verification">{uiLabels.companyPool}</a><a href="/my-results">{uiLabels.myCompanies}</a><a href="/results/history">Historia zadań firmowych</a></nav>}
+      {catalogItems.some((tool) => tool.access.canViewResults) && <nav className="platform-history-links" aria-label="Historie">{userRole === "admin" && <><a href="/imports">{uiLabels.importHistory}</a><a href="/runs">{uiLabels.runs}</a></>}{showCompanyPool && <a href="/results/oc-policy-verification">{uiLabels.companyPool}</a>}<a href="/my-results">{uiLabels.myCompanies}</a>{userRole === "admin" && <a href="/results/history">Historia zadań firmowych</a>}</nav>}
       {userRole && ["admin", "manager", "reviewer", "auditor"].includes(userRole) && <nav className="platform-history-links" aria-label="Bezpieczeństwo"><a href="/audit">{uiLabels.activityLog}</a></nav>}
     </div>
   </main>;
@@ -1286,7 +1316,7 @@ export default function Workspace({ mode = "catalog", initialImportId = null }: 
     const importedFileName = result ? result.fileName ?? `Import ${result.id.slice(0, 8)}` : file?.name;
 
     return <>
-      <OcAutomationWorkspace step={automationStep} onNavigate={navigateAutomationStep} fileName={importedFileName}
+      <OcAutomationWorkspace canViewHistory={userRole === "admin"} step={automationStep} onNavigate={navigateAutomationStep} fileName={importedFileName}
         contextLabel={automationResultSetId ? `Zestaw wyników ${automationResultSetId.slice(0, 8)}` : undefined}
         rowCount={result?.totalRows} statuses={automationFlow.labels} stepStates={automationFlow.states}>
         {result && canOperate && (preparationReady || automationSubmissionId || automationExecutionId) && <div className="oc-launcher-host" hidden={!(["selection", "launch", "progress"].includes(automationStep))}>
@@ -1306,7 +1336,10 @@ export default function Workspace({ mode = "catalog", initialImportId = null }: 
         {(error || runError) && <p className="error" role="alert">{error || runError}</p>}
 
         {automationStep === "upload" && <>
-          {canOperate ? <OcExcelUploadPanel file={file} working={working} onChooseFile={chooseImportFile} onRemoveFile={removeImportFile} onSubmit={upload} /> : <p className="submission-notice">To konto ma dostęp tylko do podglądu wyników. <a href="/imports">Wybierz import z historii</a>.</p>}
+          {canOperate ? <OcExcelUploadPanel canViewResults={canViewResults} file={file} working={working} onChooseFile={chooseImportFile} onRemoveFile={removeImportFile} onSubmit={upload} onUnauthorized={handleSessionExpired} /> : <>
+            <p className="submission-notice">To konto ma dostęp tylko do podglądu wyników.</p>
+            {canViewResults && <SavedImports canDrag={false} working={false} onUnauthorized={handleSessionExpired} />}
+          </>}
           <AutomationHealthPanel variant="oc-health" health={automationHealth} status={automationHealthState.status}
             message={automationHealthState.message} onRefresh={automationHealthState.refresh} />
         </>}
@@ -1348,7 +1381,7 @@ export default function Workspace({ mode = "catalog", initialImportId = null }: 
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
         </button>
       </div>
-      <nav className="desktop-workspace-nav" aria-label="Główna nawigacja"><a className={activeNav === "workspace-start" ? "nav-active" : ""} href="#workspace-start" aria-current={activeNav === "workspace-start" ? "page" : undefined}>{uiLabels.overview}</a><a className={activeNav === "workspace-import" ? "nav-active" : ""} href="#workspace-import" aria-current={activeNav === "workspace-import" ? "page" : undefined}>Plik i przygotowanie</a><a className={activeNav === "workspace-runs" ? "nav-active" : ""} href={result ? "#workspace-runs" : "#workspace-import"} aria-current={activeNav === "workspace-runs" ? "page" : undefined}>{uiLabels.runs}</a><a className={activeNav === "workspace-result" ? "nav-active" : ""} href={result ? "#workspace-result" : "#workspace-import"} aria-current={activeNav === "workspace-result" ? "page" : undefined}>{uiLabels.companyPool}</a></nav>
+      <nav className="desktop-workspace-nav" aria-label="Główna nawigacja"><a className={activeNav === "workspace-start" ? "nav-active" : ""} href="#workspace-start" aria-current={activeNav === "workspace-start" ? "page" : undefined}>{uiLabels.overview}</a><a className={activeNav === "workspace-import" ? "nav-active" : ""} href="#workspace-import" aria-current={activeNav === "workspace-import" ? "page" : undefined}>Plik i przygotowanie</a><a className={activeNav === "workspace-runs" ? "nav-active" : ""} href={result ? "#workspace-runs" : "#workspace-import"} aria-current={activeNav === "workspace-runs" ? "page" : undefined}>{uiLabels.runs}</a><a className={activeNav === "workspace-result" ? "nav-active" : ""} href={result ? "#workspace-result" : "#workspace-import"} aria-current={activeNav === "workspace-result" ? "page" : undefined}>{userRole === "operator" ? "Wyniki OC" : uiLabels.companyPool}</a></nav>
       <div className="sidebar-foot"><span>Środowisko robocze</span><button type="button" onClick={() => void logout(true)}>Wyloguj</button></div>
       <div className="mobile-nav-layer" hidden={!mobileNavOpen} onMouseDown={(event) => { if (event.target === event.currentTarget) closeMobileNav(); }}>
         <div ref={mobileDrawerRef} className="mobile-nav-drawer" role="dialog" aria-modal="true" aria-labelledby="mobile-nav-title" onKeyDown={trapMobileNavFocus}>
@@ -1357,15 +1390,15 @@ export default function Workspace({ mode = "catalog", initialImportId = null }: 
             <a className={activeNav === "workspace-start" ? "nav-active" : ""} href="#workspace-start" aria-current={activeNav === "workspace-start" ? "page" : undefined} onClick={() => { closeMobileNav(false); window.requestAnimationFrame(() => document.getElementById("workspace-start")?.focus({ preventScroll: true })); }}>Przegląd</a>
           <a className={activeNav === "workspace-import" ? "nav-active" : ""} href="#workspace-import" aria-current={activeNav === "workspace-import" ? "page" : undefined} onClick={() => { closeMobileNav(false); window.requestAnimationFrame(() => document.getElementById("workspace-import")?.focus({ preventScroll: true })); }}>Plik i przygotowanie</a>
             <a className={activeNav === "workspace-runs" ? "nav-active" : ""} href={result ? "#workspace-runs" : "#workspace-import"} aria-current={activeNav === "workspace-runs" ? "page" : undefined} onClick={() => { closeMobileNav(false); const target = result ? "workspace-runs" : "workspace-import"; window.requestAnimationFrame(() => document.getElementById(target)?.focus({ preventScroll: true })); }}>{uiLabels.runs}</a>
-            <a className={activeNav === "workspace-result" ? "nav-active" : ""} href={result ? "#workspace-result" : "#workspace-import"} aria-current={activeNav === "workspace-result" ? "page" : undefined} onClick={() => { closeMobileNav(false); const target = result ? "workspace-result" : "workspace-import"; window.requestAnimationFrame(() => document.getElementById(target)?.focus({ preventScroll: true })); }}>{uiLabels.companyPool}</a>
-            <a href="/dashboard">{uiLabels.overview}</a><a href="/notifications">{uiLabels.notifications}</a><a href="/tools">{uiLabels.automations}</a><a href="/imports">{uiLabels.importHistory}</a><a href="/runs">{uiLabels.runs}</a><a href="/results/oc-policy-verification">{uiLabels.companyPool}</a><a href="/my-results">{uiLabels.myCompanies}</a><a href="/results/history">Historia zadań firmowych</a>
+            <a className={activeNav === "workspace-result" ? "nav-active" : ""} href={result ? "#workspace-result" : "#workspace-import"} aria-current={activeNav === "workspace-result" ? "page" : undefined} onClick={() => { closeMobileNav(false); const target = result ? "workspace-result" : "workspace-import"; window.requestAnimationFrame(() => document.getElementById(target)?.focus({ preventScroll: true })); }}>{userRole === "operator" ? "Wyniki OC" : uiLabels.companyPool}</a>
+            <a href="/dashboard">{uiLabels.overview}</a><a href="/notifications">{uiLabels.notifications}</a><a href="/tools">{uiLabels.automations}</a>{userRole === "admin" && <><a href="/imports">{uiLabels.importHistory}</a><a href="/runs">{uiLabels.runs}</a></>}{showCompanyPool && <a href="/results/oc-policy-verification">{uiLabels.companyPool}</a>}<a href="/my-results">{uiLabels.myCompanies}</a>{userRole === "admin" && <a href="/results/history">Historia zadań firmowych</a>}
           </nav>
           <div className="mobile-nav-foot"><a href="/account">Moje konto</a>{userRole && ["admin", "manager", "reviewer", "auditor"].includes(userRole) && <a href="/audit">Audyt</a>}{userRole === "admin" && <a href="/admin">Administracja</a>}<span>{userRole ? roleLabels[userRole] : "Użytkownik"}</span><button type="button" onClick={() => void logout(true)}>Wyloguj</button></div>
         </div>
       </div>
     </aside>
     <main className="main">
-      <header className="topbar"><span>GOLDIS / NARZĘDZIA</span><nav className="workspace-links"><a href="/dashboard">{uiLabels.overview}</a><a href="/notifications">{uiLabels.notifications}</a><a href="/tools">{uiLabels.automations}</a><a href="/imports">{uiLabels.importHistory}</a><a href="/runs">{uiLabels.runs}</a><a href="/results/oc-policy-verification">{uiLabels.companyPool}</a><a href="/my-results">{uiLabels.myCompanies}</a><a href="/results/history">Historia zadań firmowych</a>{userRole && ["admin", "manager", "reviewer", "auditor"].includes(userRole) && <a href="/audit">Audyt</a>}<a href="/account">{uiLabels.account}</a>{userRole === "admin" && <a href="/admin">Administracja</a>}<span className="topbar-user">{userRole ? roleLabels[userRole] : "Użytkownik"}</span></nav></header>
+      <header className="topbar"><span>GOLDIS / NARZĘDZIA</span><nav className="workspace-links"><a href="/dashboard">{uiLabels.overview}</a><a href="/notifications">{uiLabels.notifications}</a><a href="/tools">{uiLabels.automations}</a>{userRole === "admin" && <><a href="/imports">{uiLabels.importHistory}</a><a href="/runs">{uiLabels.runs}</a></>}{showCompanyPool && <a href="/results/oc-policy-verification">{uiLabels.companyPool}</a>}<a href="/my-results">{uiLabels.myCompanies}</a>{userRole === "admin" && <a href="/results/history">Historia zadań firmowych</a>}{userRole && ["admin", "manager", "reviewer", "auditor"].includes(userRole) && <a href="/audit">Audyt</a>}<a href="/account">{uiLabels.account}</a>{userRole === "admin" && <a href="/admin">Administracja</a>}<span className="topbar-user">{userRole ? roleLabels[userRole] : "Użytkownik"}</span></nav></header>
       <div className="content">
         <section className="intro" id="workspace-start" tabIndex={-1}><p className="eyebrow">NARZĘDZIE 01 / POLISY OC</p><h1>Weryfikacja danych transportowych</h1><p>Przygotuj bazę firm do sprawdzenia w Everest i Compensie. Po imporcie zobaczysz wiersze wymagające poprawy.</p></section>
         {runError && <p className="error" role="alert">{runError}</p>}

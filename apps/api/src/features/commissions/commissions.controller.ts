@@ -147,6 +147,18 @@ export class CommissionsController {
     return this.commissions.getRun(actor, runId);
   }
 
+  @Patch("runs/:runId/findings/:findingKey")
+  async reviewFinding(
+    @Param("runId") runId: string,
+    @Param("findingKey") findingKey: string,
+    @Body() body: unknown,
+    @Req() request: Request,
+  ) {
+    const actor = await this.authorize(request, "execute", true);
+    if (!(await canAccessTool(actor, TOOL, "view_results"))) throw new ForbiddenException("COMMISSION_TOOL_ACCESS_DENIED");
+    return this.commissions.reviewFinding(actor, runId, findingKey, body);
+  }
+
   @Post("runs/:runId/exports")
   async createExport(@Param("runId") runId: string, @Req() request: Request) {
     const actor = await this.authorize(request, "download_results", true);

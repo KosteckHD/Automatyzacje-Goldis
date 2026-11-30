@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { policyMatchesDate } from "@goldis/core";
 import {
   BadRequestException,
   ConflictException,
@@ -674,6 +675,10 @@ export class BusinessLeadService {
         sourceRows: [],
         sourceImportId: null,
         sourceImportDeleted: true,
+        vehicleResults: saved.map((snapshot) => ({
+          runId: snapshot.originalRunId,
+          referenceDate: snapshot.referenceDate,
+        })),
         snapshots: saved.map((snapshot) => ({
           runId: snapshot.originalRunId,
           referenceDate: snapshot.referenceDate,
@@ -683,26 +688,41 @@ export class BusinessLeadService {
     }
     if (await isResourceTombstoned("import", lead.sourceImportId))
       throw new NotFoundException("Nie znaleziono wyniku firmy");
-    const sourceRows = await SourceRow.findAll({
-      where: { batchId: lead.sourceImportId, id: { [Op.in]: lead.sourceRowIds } },
-      order: [["rowNumber", "ASC"]],
-      attributes: [
-        "id",
-        "rowNumber",
-        "companyName",
-        "decisionMakerName",
-        "nipRaw",
-        "regonRaw",
-        "address",
-        "postalCode",
-        "city",
-        "mobile",
-        "phone",
-        "email",
-      ],
-    });
+    const savedByRun = new Map(lead.snapshots.map(({ runId, referenceDate }) => [runId, { runId, referenceDate }]));
+    const missingRunIds = lead.runs.filter((runId) => !savedByRun.has(runId));
+    const [sourceRows, liveRuns] = await Promise.all([
+      SourceRow.findAll({
+        where: { batchId: lead.sourceImportId, id: { [Op.in]: lead.sourceRowIds } },
+        order: [["rowNumber", "ASC"]],
+        attributes: [
+          "id",
+          "rowNumber",
+          "companyName",
+          "decisionMakerName",
+          "nipRaw",
+          "regonRaw",
+          "address",
+          "postalCode",
+          "city",
+          "mobile",
+          "phone",
+          "email",
+        ],
+      }),
+      missingRunIds.length ? AutomationRun.findAll({
+        where: { id: { [Op.in]: missingRunIds }, batchId: lead.sourceImportId, toolId, status: "completed" },
+        attributes: ["id", "referenceDate"],
+      }) : [],
+    ]);
     return {
       ...lead,
+      vehicleResults: [
+        ...lead.runs.flatMap((runId) => {
+          const saved = savedByRun.get(runId);
+          return saved ? [saved] : [];
+        }),
+        ...liveRuns.map((run) => ({ runId: run.id, referenceDate: run.referenceDate })),
+      ],
       sourceRows: sourceRows.map((source) => ({
         rowNumber: source.rowNumber,
         companyName: sanitizePublicText(source.companyName),
@@ -752,18 +772,22 @@ export class BusinessLeadService {
 
     const optionalText = (value: unknown) =>
       typeof value === "string" && value.trim() ? sanitizePublicText(value.trim()) : null;
-    const items = policies.map((policy, index) => ({
-      sourceOrdinal: typeof policy.sourceOrdinal === "number" && Number.isSafeInteger(policy.sourceOrdinal)
-        ? policy.sourceOrdinal
-        : index + 1,
-      registration: optionalText(policy.vehicleRegistration),
-      group: optionalText(policy.vehicleGroup),
-      make: optionalText(policy.vehicleMake),
-      model: optionalText(policy.vehicleModel),
-      insurer: optionalText(policy.insurer),
-      coverageFrom: optionalText(policy.coverageFrom),
-      coverageTo: optionalText(policy.coverageTo),
-    }));
+    const items = policies.flatMap((policy, index) => {
+      const { coverageTo } = policy;
+      if (typeof coverageTo !== "string" || !policyMatchesDate({ coverageTo }, referenceDate)) return [];
+      return [{
+        sourceOrdinal: typeof policy.sourceOrdinal === "number" && Number.isSafeInteger(policy.sourceOrdinal)
+          ? policy.sourceOrdinal
+          : index + 1,
+        registration: optionalText(policy.vehicleRegistration),
+        group: optionalText(policy.vehicleGroup),
+        make: optionalText(policy.vehicleMake),
+        model: optionalText(policy.vehicleModel),
+        insurer: optionalText(policy.insurer),
+        coverageFrom: optionalText(policy.coverageFrom),
+        coverageTo: optionalText(coverageTo),
+      }];
+    });
     return { runId, referenceDate, policyCount: items.length, items };
   }
 

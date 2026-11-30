@@ -1,5 +1,7 @@
 /* Shared light surfaces for the operational workspace. */
 :root { color-scheme: light; }
+.platform-session-loading { min-height: 100vh; display: grid; align-content: center; justify-items: center; padding: 24px; background: #f7f6f2; color: #5f5b52; font-family: var(--font-body), sans-serif; }
+.platform-session-loading button { padding: 10px 16px; border: 1px solid #9b9488; border-radius: 5px; background: #fff; color: #25231e; }
 ::selection { background: #ead7a4; color: #25231e; }
 a { color: #775314; }
 a:hover { color: #543900; }

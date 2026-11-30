@@ -4,7 +4,9 @@ import { useState, type ChangeEvent, type Dispatch, type DragEvent, type SetStat
 import styles from "./workspace.module.css";
 
 type Source = "CRM" | "ASF" | "WARTA";
-type CommissionFile = { fileId: string; sourceType: Source | "DICTIONARY"; fileName: string; sizeBytes: number; uploadedAt: string };
+type InspectionWarning = { code: string; sheet: string; row: number | null; field: string };
+type InspectionReport = { rowCount: number; rejectedRowCount: number; dateFrom: string | null; dateTo: string | null; warnings: InspectionWarning[] };
+type CommissionFile = { fileId: string; sourceType: Source | "DICTIONARY"; fileName: string; sizeBytes: number; uploadedAt: string; validationState: string; rowCount: number | null; inspectionReport?: InspectionReport };
 const labels: Record<Source, string> = { CRM: "Lista polis CRM", ASF: "Raport ASF", WARTA: "Raport Warty" };
 const dragType = "application/x-goldis-commission-file";
 
@@ -14,6 +16,17 @@ function displayFileName(name: string) {
     if ([...name].some((character) => character.charCodeAt(0) > 255)) return name;
     return new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(name, (character) => character.charCodeAt(0)));
   } catch { return name; }
+}
+
+function warningText(warning: InspectionWarning) {
+  const labels: Record<string, string> = {
+    ROW_INCOMPLETE: "niepełny wiersz",
+    POLICY_NUMBER_MISSING: "brak numeru polisy",
+    INSURER_MISSING: "brak towarzystwa",
+    CRM_DATE_INVALID: "nieprawidłowa data CRM",
+    OFWCA_MISSING: "brak OFWCA; wiersz pozostaje w analizie jako nieustalony",
+  };
+  return `${labels[warning.code] ?? warning.code} · ${warning.sheet}${warning.row ? `, wiersz ${warning.row}` : ""}`;
 }
 
 export default function CommissionFilePicker({ files, selectedFiles, setSelectedFiles, uploadFiles, canExecute, uploading, csrfToken, onFileDeleted }: {
@@ -60,6 +73,7 @@ export default function CommissionFilePicker({ files, selectedFiles, setSelected
     const id = event.dataTransfer.getData(dragType);
     const file = available.find((item) => item.fileId === id);
     if (!file) return;
+    if (file.validationState !== "ready") { setFeedback("Ten plik nie przeszedł kontroli i nie można go dodać do analizy."); return; }
     if (file.sourceType !== source) { setFeedback(`${file.fileName} ma inny rodzaj. Przenieś go do pola ${labels[file.sourceType as Source]}.`); return; }
     select(file.fileId); setFeedback(`Dodano do analizy: ${file.fileName}.`);
   }
@@ -84,7 +98,7 @@ export default function CommissionFilePicker({ files, selectedFiles, setSelected
     </div>}
     <div className={styles.fileFilter}><div className={styles.fileTypeTabs} role="group" aria-label="Filtr rodzaju plików">{([ ["ALL", "Wszystkie"], ["CRM", "CRM"], ["ASF", "ASF"], ["WARTA", "Warta"] ] as const).map(([type, label]) => <button type="button" key={type} className={fileType === type ? styles.fileTypeActive : ""} aria-pressed={fileType === type} onClick={() => setFileType(type)}>{label} <span>{type === "ALL" ? available.length : available.filter((file) => file.sourceType === type).length}</span></button>)}</div><span aria-live="polite">Widoczne: {visibleFiles.length} z {available.length}</span></div>
     {available.length > 0 && visibleFiles.length === 0 && <p className={styles.fileFilterEmpty}>Brak plików wybranego typu.</p>}
-    <div className={`${styles.tableScroll} ${styles.fileTable}`}><table><thead><tr><th>Do analizy</th><th>Rodzaj</th><th>Plik</th><th>Rozmiar</th><th>Dodano</th>{canExecute && <th>Usuń plik</th>}</tr></thead><tbody>{visibleFiles.map((file) => <tr key={file.fileId} draggable onDragStart={(event) => dragStart(event, file)} data-file-id={file.fileId}><td><label className={styles.fileSelect}><input type="checkbox" aria-label={`Uwzględnij ${file.fileName}`} checked={selectedFiles.includes(file.fileId)} onChange={(event) => event.target.checked ? select(file.fileId) : remove(file.fileId)} /></label></td><td>{labels[file.sourceType as Source]}</td><td className={styles.fileName}>{file.fileName}</td><td>{(file.sizeBytes / 1048576).toFixed(2)} MB</td><td>{new Date(file.uploadedAt).toLocaleDateString("pl-PL")}</td>{canExecute && <td><button className={styles.deleteFileButton} type="button" aria-label={`Usuń plik ${file.fileName}`} onClick={() => prepareDelete(file)}>Usuń plik</button></td>}</tr>)}</tbody></table></div>
-    <ul className={styles.mobileFiles} aria-label="Pliki do analizy">{visibleFiles.map((file) => <li key={file.fileId}><label><input type="checkbox" aria-label={`Uwzględnij ${file.fileName}`} checked={selectedFiles.includes(file.fileId)} onChange={(event) => event.target.checked ? select(file.fileId) : remove(file.fileId)} /><span><strong>{labels[file.sourceType as Source]}</strong><span className={styles.fileName}>{file.fileName}</span><small>{(file.sizeBytes / 1048576).toFixed(2)} MB · dodano {new Date(file.uploadedAt).toLocaleDateString("pl-PL")}</small></span></label>{canExecute && <button className={styles.deleteFileButton} type="button" aria-label={`Usuń plik ${file.fileName}`} onClick={() => prepareDelete(file)}>Usuń plik</button>}</li>)}</ul>
+    <div className={`${styles.tableScroll} ${styles.fileTable}`}><table><thead><tr><th>Do analizy</th><th>Rodzaj</th><th>Plik i kontrola jakości</th><th>Rozmiar</th><th>Dodano</th>{canExecute && <th>Usuń plik</th>}</tr></thead><tbody>{visibleFiles.map((file) => { const report = file.inspectionReport; const warnings = report?.warnings ?? []; return <tr key={file.fileId} draggable={file.validationState === "ready"} onDragStart={(event) => dragStart(event, file)} data-file-id={file.fileId}><td><label className={styles.fileSelect}><input type="checkbox" aria-label={`Uwzględnij ${file.fileName}`} disabled={!canExecute || file.validationState !== "ready"} checked={selectedFiles.includes(file.fileId)} onChange={(event) => event.target.checked ? select(file.fileId) : remove(file.fileId)} /></label></td><td>{labels[file.sourceType as Source]}</td><td className={styles.fileName}>{file.fileName}<small>{file.validationState === "ready" ? `Gotowy · ${report?.rowCount ?? file.rowCount ?? 0} poprawnych wierszy` : "Odrzucony · nie można użyć w analizie"}{report?.dateFrom ? ` · daty ${report.dateFrom}–${report.dateTo}` : ""}{report && report.rejectedRowCount > 0 ? ` · pominięto ${report.rejectedRowCount}` : ""}</small>{warnings.length > 0 && <details><summary>Ostrzeżenia ({report?.rejectedRowCount ?? warnings.length})</summary><ul>{warnings.slice(0, 10).map((warning, index) => <li key={`${warning.code}-${warning.sheet}-${warning.row}-${index}`}>{warningText(warning)}</li>)}</ul></details>}</td><td>{(file.sizeBytes / 1048576).toFixed(2)} MB</td><td>{new Date(file.uploadedAt).toLocaleDateString("pl-PL")}</td>{canExecute && <td><button className={styles.deleteFileButton} type="button" aria-label={`Usuń plik ${file.fileName}`} onClick={() => prepareDelete(file)}>Usuń plik</button></td>}</tr>; })}</tbody></table></div>
+    <ul className={styles.mobileFiles} aria-label="Pliki do analizy">{visibleFiles.map((file) => { const report = file.inspectionReport; const warnings = report?.warnings ?? []; return <li key={file.fileId}><label><input type="checkbox" aria-label={`Uwzględnij ${file.fileName}`} disabled={!canExecute || file.validationState !== "ready"} checked={selectedFiles.includes(file.fileId)} onChange={(event) => event.target.checked ? select(file.fileId) : remove(file.fileId)} /><span><strong>{labels[file.sourceType as Source]}</strong><span className={styles.fileName}>{file.fileName}</span><small>{(file.sizeBytes / 1048576).toFixed(2)} MB · dodano {new Date(file.uploadedAt).toLocaleDateString("pl-PL")}</small><small>{file.validationState === "ready" ? `Gotowy · ${report?.rowCount ?? file.rowCount ?? 0} poprawnych wierszy` : "Odrzucony · nie można użyć w analizie"}{report?.dateFrom ? ` · daty ${report.dateFrom}–${report.dateTo}` : ""}{report && report.rejectedRowCount > 0 ? ` · pominięto ${report.rejectedRowCount}` : ""}</small></span></label>{warnings.length > 0 && <details><summary>Ostrzeżenia ({report?.rejectedRowCount ?? warnings.length})</summary><ul>{warnings.slice(0, 10).map((warning, index) => <li key={`${warning.code}-${warning.sheet}-${warning.row}-${index}`}>{warningText(warning)}</li>)}</ul></details>}{canExecute && <button className={styles.deleteFileButton} type="button" aria-label={`Usuń plik ${file.fileName}`} onClick={() => prepareDelete(file)}>Usuń plik</button>}</li>; })}</ul>
   </>;
 }

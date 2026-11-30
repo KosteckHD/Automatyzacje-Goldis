@@ -447,7 +447,7 @@ export function todayInWarsaw(now: Date = new Date()): string {
   }).format(now);
 }
 
-export function policyMatchesDate(policy: OcPolicy, referenceDate: string): boolean {
+export function policyMatchesDate(policy: Pick<OcPolicy, "coverageTo">, referenceDate: string): boolean {
   const end = parsePolishDate(policy.coverageTo);
   if (!end) throw new Error("COVERAGE_TO_INVALID");
   const reference = parsePolishDate(referenceDate);

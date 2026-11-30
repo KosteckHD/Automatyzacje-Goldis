@@ -2,12 +2,15 @@ import { BadRequestException } from "@nestjs/common";
 
 export const CONTACT_STATUSES = ["not_contacted", "contacted", "offer_accepted", "not_interested"] as const;
 export type ContactStatusFilter = (typeof CONTACT_STATUSES)[number];
+export const PHONE_FILTERS = ["any", "mobile", "phone", "none"] as const;
+export type PhoneFilter = (typeof PHONE_FILTERS)[number];
 export type LeadScopeName = "mine" | "pool";
 export type LeadCursor = Readonly<{ createdAt: string; leadId: string }>;
 
 export type LeadScopeInput = Readonly<{
   scope?: unknown;
   contactStatus?: unknown;
+  phoneFilter?: unknown;
   resultSetId?: unknown;
   search?: unknown;
   query?: unknown;
@@ -21,6 +24,7 @@ export type LeadScopeInput = Readonly<{
 export type NormalizedLeadQuery = Readonly<{
   scope: LeadScopeName;
   contactStatus: ContactStatusFilter | null;
+  phoneFilter: PhoneFilter | null;
   resultSetId: string | null;
   search: string;
   limit: number;
@@ -71,6 +75,10 @@ export function normalizeLeadQuery(input: LeadScopeInput): NormalizedLeadQuery {
   if (rawStatus && !CONTACT_STATUSES.includes(rawStatus as ContactStatusFilter)) {
     throw new BadRequestException("Wybierz jeden z dostępnych statusów kontaktu");
   }
+  const rawPhoneFilter = optionalScalar(input.phoneFilter, "phoneFilter") ?? "";
+  if (rawPhoneFilter && !PHONE_FILTERS.includes(rawPhoneFilter as PhoneFilter)) {
+    throw new BadRequestException("Wybierz jeden z dostępnych filtrów numeru telefonu");
+  }
 
   const rawResultSetId = optionalScalar(input.resultSetId, "resultSetId") ?? "";
   if (rawResultSetId && !UUID_PATTERN.test(rawResultSetId)) {
@@ -109,6 +117,7 @@ export function normalizeLeadQuery(input: LeadScopeInput): NormalizedLeadQuery {
   return {
     scope: rawScope,
     contactStatus: rawStatus ? (rawStatus as ContactStatusFilter) : null,
+    phoneFilter: rawPhoneFilter ? (rawPhoneFilter as PhoneFilter) : null,
     resultSetId: rawResultSetId || null,
     search,
     limit,
@@ -139,6 +148,12 @@ export function leadScopePredicate(filters: "scope" | "all" = "all"): string {
   if (filters === "scope") return scoped;
   return `${scoped}
     AND (:contactStatus IS NULL OR lead.contact_status = :contactStatus)
+    AND (:phoneFilter IS NULL OR
+      (EXISTS (SELECT 1 FROM jsonb_array_elements(lead.contact_data) contact
+        WHERE contact->>'type' IN ('mobile', 'phone')
+          AND NULLIF(btrim(contact->>'value'), '') IS NOT NULL
+          AND (:phoneFilter IN ('any', 'none') OR contact->>'type' = :phoneFilter))
+       = (:phoneFilter <> 'none')))
     AND (:search IS NULL OR lead.company_name ILIKE :search ESCAPE '\\'
       OR COALESCE(lead.nip, '') LIKE :search ESCAPE '\\'
       OR COALESCE(lead.regon, '') LIKE :search ESCAPE '\\')`;
@@ -146,7 +161,7 @@ export function leadScopePredicate(filters: "scope" | "all" = "all"): string {
 
 export function leadScopeReplacements(
   actor: Readonly<{ tenantId: string; userId: string; role?: string }>,
-  query: Pick<NormalizedLeadQuery, "scope" | "contactStatus" | "resultSetId" | "search">,
+  query: Pick<NormalizedLeadQuery, "scope" | "contactStatus" | "phoneFilter" | "resultSetId" | "search">,
 ): Record<string, unknown> {
   return {
     tenantId: actor.tenantId,
@@ -155,6 +170,7 @@ export function leadScopeReplacements(
     scopeMine: query.scope === "mine",
     canViewTeam: actor.role === "manager" || actor.role === "admin",
     contactStatus: query.contactStatus,
+    phoneFilter: query.phoneFilter,
     resultSetId: query.resultSetId,
     search: query.search ? `%${query.search.replace(/[\\%_]/g, "\\$&")}%` : null,
   };

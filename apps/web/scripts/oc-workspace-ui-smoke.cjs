@@ -136,6 +136,11 @@ async function main() {
         body = { items: uncertainIntervention ? [{ interventionId: uncertainInterventionId, runId: uncertainRunId, batchId, rowNumber: 2, kind: "portal_error", portal: "compensa", reasonCode: "MANUAL_DATA_REQUIRED", fieldCode: "PORTAL_ACTION_REVIEW", compensaStartUnconfirmed: true, status: "open", revision: 1, createdAt: "2026-10-06T10:00:00.000Z", updatedAt: "2026-10-06T10:00:00.000Z", isUnread: true, canSubmitSms: false, canResumeReview: false }] : [], nextCursor: null };
       } else if (url.pathname === `/api/interventions/${uncertainInterventionId}/read` && method === "POST") {
         body = { ok: true };
+      } else if (url.pathname === "/api/imports" && method === "GET") {
+        assert.equal(url.searchParams.get("toolId"), "oc-policy-verification");
+        body = url.searchParams.get("cursor") === "older-imports"
+          ? { items: [{ id: otherBatchId, fileName: "baza_pazdziernik.xlsx", totalRows: 18, createdAt: "2026-10-06T10:00:00.000Z" }], nextCursor: null }
+          : { items: [{ id: batchId, fileName: "baza_listopad.xlsx", totalRows: 4, createdAt: "2026-11-06T10:00:00.000Z" }], nextCursor: "older-imports" };
       } else if (url.pathname === `/api/imports/${batchId}`) {
         body = { id: batchId, totalRows: 4, invalidRows: 1, readyRows: 3, sha256: "a".repeat(64) };
       } else if (url.pathname === `/api/imports/${batchId}/rows`) {
@@ -253,8 +258,30 @@ async function main() {
       return;
     }
 
-    await page.goto(`${base}/tools/oc-policy-verification?import=${batchId}&step=validation`);
     const activeHeading = page.locator("#oc-active-step-heading");
+    const uploadUrl = `${base}/tools/oc-policy-verification`;
+    const validationUrl = `${uploadUrl}?import=${batchId}&step=validation`;
+    await page.goto(uploadUrl);
+    const savedImports = page.getByRole("region", { name: "Zapisane importy" });
+    const recentImport = savedImports.getByRole("link", { name: /baza_listopad\.xlsx/ });
+    await savedImports.getByRole("button", { name: "Pokaż starsze importy" }).click();
+    await savedImports.getByRole("link", { name: /baza_pazdziernik\.xlsx/ }).waitFor();
+    await page.screenshot({ path: resolve(evidenceDir, "01-saved-imports-desktop.png"), fullPage: true });
+    await recentImport.dragTo(page.locator(".oc-upload-dropzone"));
+    await page.waitForURL(validationUrl);
+    await activeHeading.getByText("Kontrola danych", { exact: true }).waitFor({ state: "visible" });
+    await page.locator(".oc-validation .table-wrap").getByText("Firma syntetyczna Alfa").waitFor({ state: "visible" });
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(uploadUrl);
+    await recentImport.waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
+    await page.screenshot({ path: resolve(evidenceDir, "01-saved-imports-mobile.png"), fullPage: true });
+    await recentImport.focus();
+    await recentImport.press("Enter");
+    await page.waitForURL(validationUrl);
+    assert.deepEqual(writes, [], "otwarcie zapisanego importu nie przesyła pliku ani nie uruchamia automatyzacji");
+    await page.setViewportSize({ width: 1600, height: 1000 });
     await activeHeading.getByText("Kontrola danych", { exact: true }).waitFor({ state: "visible" });
     await page.locator(".oc-validation .table-wrap").getByText("Firma syntetyczna Alfa").waitFor({ state: "visible" });
     await page.locator(".oc-launcher-host").waitFor({ state: "attached", timeout: 10_000 });
@@ -287,7 +314,13 @@ async function main() {
         await page.getByRole("alert").getByText("Wybierz plik Excel w formacie .xlsx.", { exact: true }).waitFor({ state: "visible" });
         assert.equal(await importButton.isDisabled(), true, "nieprawidłowy format nie może uruchomić importu");
         const excelFile = { name: "baza_transportowa.xlsx", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", buffer: Buffer.from("synthetic-xlsx") };
-        await uploadPanel.locator('input[type="file"]').setInputFiles(excelFile);
+        const dragData = await page.evaluateHandle(({ name, mimeType }) => {
+          const data = new DataTransfer();
+          data.items.add(new File(["synthetic-xlsx"], name, { type: mimeType }));
+          return data;
+        }, excelFile);
+        await uploadPanel.locator(".oc-upload-dropzone").dispatchEvent("drop", { dataTransfer: dragData });
+        await dragData.dispose();
         await uploadPanel.locator(".oc-upload-file-ready").getByText("Plik wybrany").waitFor({ state: "visible" });
         assert.equal(await importButton.isEnabled(), true, "wybrany plik Excel odblokowuje import");
         await uploadPanel.getByRole("button", { name: "Usuń" }).click();

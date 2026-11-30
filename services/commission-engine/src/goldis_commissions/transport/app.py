@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse, Response
 
 from goldis_commissions import ENGINE_VERSION
 from goldis_commissions.transport.process_supervisor import EngineProcessError, ProcessSupervisor
-from goldis_commissions.transport.schemas import CancelRequest, CompareRequest, DictionaryImportRequest, ExportRequest
+from goldis_commissions.transport.schemas import CancelRequest, CompareRequest, DictionaryImportRequest, ExportRequest, InspectRequest
 
 MAX_REQUEST_BYTES = int(os.environ.get("COMMISSION_MAX_REQUEST_BYTES", 100 * 1024 * 1024))
 EXECUTION_TIMEOUT = int(os.environ.get("COMMISSION_EXECUTION_TIMEOUT_SECONDS", "600"))
@@ -74,7 +74,7 @@ async def _execute(operation: str, execution_id: str, attempt_token: str, body: 
         )
         decoded = json.loads(response)
         if isinstance(decoded, dict) and decoded.get("errorCode"):
-            status = 422 if decoded["errorCode"] in {"FORMULA_REQUIRES_VALUE", "SLOWNIK_INCOMPLETE", "ENGINE_INPUT_INVALID", "DICTIONARY_REQUIRED"} else 400
+            status = int(decoded.get("statusCode", 422 if decoded["errorCode"] in {"FORMULA_REQUIRES_VALUE", "SLOWNIK_INCOMPLETE", "ENGINE_INPUT_INVALID", "DICTIONARY_REQUIRED", "NO_CRM_POLICIES_IN_PERIOD"} else 400))
             raise HTTPException(status_code=status, detail={"code": decoded["errorCode"], "message": decoded.get("message", "")})
         return response
     except EngineProcessError as exc:
@@ -110,6 +110,15 @@ async def compare(payload: CompareRequest, authorization: str | None = Header(de
     await _authorize(authorization)
     return Response(
         content=await _execute("compare", payload.executionId, payload.attemptToken, payload.model_dump()),
+        media_type="application/json",
+    )
+
+
+@app.post("/internal/v1/inspect")
+async def inspect(payload: InspectRequest, authorization: str | None = Header(default=None)):
+    await _authorize(authorization)
+    return Response(
+        content=await _execute("inspect", payload.executionId, payload.attemptToken, payload.model_dump()),
         media_type="application/json",
     )
 

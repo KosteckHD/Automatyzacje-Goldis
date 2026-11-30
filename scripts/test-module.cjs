@@ -74,7 +74,7 @@ const MODULES = Object.freeze({
     "features/preparations/preparation-export.spec.js", "features/preparations/preparation-workflows.service.spec.js",
     "features/review/review.http.spec.js", "features/grouping/entity-grouping.spec.js",
   ] },
-  leads: { workspace: "@goldis/api", files: ["features/leads/leads.module.spec.js", "features/leads/lead-query.spec.js", "features/leads/business-leads.http.spec.js"] },
+  leads: { workspace: "@goldis/api", files: ["features/leads/leads.module.spec.js", "features/leads/lead-query.spec.js", "features/leads/business-leads.http.spec.js", "features/leads/business-leads-vehicles.spec.js"] },
   teams: { workspace: "@goldis/api", files: ["features/teams/team.http.spec.js", "features/teams/team.module.spec.js", "features/teams/team.service.spec.js"] },
   tools: { workspace: "@goldis/api", files: ["features/tools/tools.module.spec.js", "features/tools/tools.service.spec.js"] },
   admin: { workspace: "@goldis/api", files: ["features/admin/admin.http.spec.js", "features/admin/admin.module.spec.js", "features/admin/admin-mutations.service.spec.js", "features/privileged-actions/privileged-actions.module.spec.js"] },

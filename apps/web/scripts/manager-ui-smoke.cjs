@@ -78,6 +78,8 @@ async function main() {
     await page.goto(`${base}/team`);
     await page.getByRole("heading", { name: "Pracownicy", exact: true }).waitFor();
     await page.getByText("anna.nowak", { exact: true }).waitFor();
+    const sidebar = page.locator(".lead-sidebar");
+    for (const href of ["/runs", "/imports"]) assert.equal(await sidebar.locator(`a[href="${href}"]`).count(), 0, "manager should not see history navigation");
     const accountButton = page.getByRole("button", { name: "Konto: manager" });
     await accountButton.waitFor();
     await accountButton.click();
@@ -87,18 +89,34 @@ async function main() {
     assert.equal(await accountButton.evaluate((el) => document.activeElement === el), true);
 
     await page.getByRole("button", { name: "Zarządzaj" }).click();
+    const desktopToolsHeight = await page.locator(".team-edit-panel").evaluate((element) => element.getBoundingClientRect().height);
+    await page.getByRole("button", { name: "Konto i hasło" }).click();
+    const desktopAccountHeight = await page.locator(".team-edit-panel").evaluate((element) => element.getBoundingClientRect().height);
+    assert.equal(desktopAccountHeight, desktopToolsHeight, "switching sections should preserve desktop panel height");
+    assert.equal(await page.locator('.team-edit-view[aria-hidden="true"][inert]').count(), 1, "hidden section must be inert");
     await page.getByRole("button", { name: "Wyłącz konto" }).waitFor();
     await page.getByLabel("Nowe hasło tymczasowe").waitFor();
+    await page.getByRole("button", { name: "Dostęp do narzędzi" }).click();
 
-    await page.goto(`${base}/access`);
-    await page.getByRole("heading", { name: "Dostępy do narzędzi" }).waitFor();
-    await page.locator(".access-switch").click();
+    await page.getByRole("heading", { name: "Uprawnienia do narzędzi" }).waitFor();
+    await page.getByRole("checkbox", { name: "Dostęp: Weryfikacja polis OC" }).click();
     await confirmCurrentPassword(page);
     await page.getByRole("status").filter({ hasText: "Zapisano uprawnienie uruchamiania" }).waitFor();
     assert.equal(calls.length, 1);
+    assert.equal(calls[0].body.toolId, "oc-policy-verification");
     assert.equal(calls[0].body.canExecute, true);
     assert.equal(calls[0].body.expectedVersion, 0);
     assert.ok(calls[0].body.confirmationToken && calls[0].body.idempotencyKey);
+
+    await page.getByRole("checkbox", { name: "Dostęp: Porównywarka prowizji" }).click();
+    await confirmCurrentPassword(page);
+    await page.waitForFunction(() => document.querySelector('input[aria-label="Dostęp: Porównywarka prowizji"]')?.checked);
+    assert.equal(calls[1].body.toolId, "commission-comparison");
+    assert.equal(calls[1].body.canExecute, true);
+
+    await page.goto(`${base}/access`);
+    await page.waitForURL(`${base}/team`);
+    assert.equal(await page.locator(".lead-sidebar").getByRole("link", { name: "Dostępy", exact: true }).count(), 0);
 
     await page.goto(`${base}/reports`);
     await page.getByRole("heading", { name: "Wyniki kontaktu" }).waitFor();
@@ -121,17 +139,37 @@ async function main() {
     await page.getByRole("heading", { name: "Historia importów", exact: true }).waitFor();
     await page.getByRole("button", { name: "Otwórz menu nawigacji" }).waitFor();
     assert.equal(await page.getByRole("button", { name: "Otwórz menu nawigacji" }).count(), 1, "legacy mobile route should have one menu trigger");
-    await page.goto(`${base}/access`);
+    await page.goto(`${base}/team`);
+    await page.getByRole("button", { name: "Zarządzaj" }).click();
+    await page.getByRole("heading", { name: "Uprawnienia do narzędzi" }).waitFor();
+    const mobileToolsHeight = await page.locator(".team-edit-panel").evaluate((element) => element.getBoundingClientRect().height);
+    await page.getByRole("button", { name: "Konto i hasło" }).click();
+    const mobileAccountHeight = await page.locator(".team-edit-panel").evaluate((element) => element.getBoundingClientRect().height);
+    assert.equal(mobileAccountHeight, mobileToolsHeight, "switching sections should preserve mobile panel height");
+    assert.equal(await page.locator("html").evaluate((element) => element.scrollWidth <= window.innerWidth), true, "expanded employee panel should fit on mobile");
     await page.getByRole("button", { name: "Otwórz menu nawigacji" }).click();
     await page.getByRole("dialog", { name: "Nawigacja" }).waitFor();
     assert.equal(await page.locator("html").evaluate((element) => element.scrollWidth <= window.innerWidth), true, "mobile page should not overflow horizontally");
     await page.keyboard.press("Escape");
     await page.getByRole("dialog", { name: "Nawigacja" }).waitFor({ state: "detached" });
 
+    for (const roleToCheck of ["admin", "operator", "reviewer", "auditor"]) {
+      role = roleToCheck;
+      await page.goto(`${base}/tools`);
+      await page.waitForFunction((expected) => document.querySelector(".lead-role-pill")?.textContent === expected,
+        ({ admin: "Administrator", operator: "Pracownik", reviewer: "Recenzent", auditor: "Audytor" })[roleToCheck]);
+      for (const href of ["/runs", "/imports"]) {
+        assert.equal(await page.locator(".lead-sidebar").locator(`a[href="${href}"]`).count(), roleToCheck === "admin" ? 1 : 0, `${roleToCheck} history navigation`);
+      }
+      const poolLink = page.locator('.lead-sidebar a[href="/results/oc-policy-verification"]');
+      assert.equal(await poolLink.count(), roleToCheck === "admin" || roleToCheck === "reviewer" ? 1 : 0, `${roleToCheck} pool navigation`);
+    }
     role = "operator";
     await page.goto(`${base}/tools`);
     await page.getByRole("heading", { name: "Automatyzacje", exact: true }).waitFor();
-    await page.getByRole("link", { name: /Przeglądaj pulę firm/ }).waitFor();
+    const operatorResultsLink = page.getByRole("article").filter({ has: page.getByRole("heading", { name: "Sprawdzanie OC", exact: true }) }).getByRole("link", { name: "Moje firmy", exact: true });
+    await operatorResultsLink.waitFor();
+    assert.equal(await operatorResultsLink.getAttribute("href"), "/my-results");
     await page.goto(`${base}/team`);
     await page.getByRole("heading", { name: "Ta sekcja jest dostępna dla menedżera" }).waitFor();
     assert.equal(await page.getByRole("button", { name: "Utwórz konto" }).count(), 0);

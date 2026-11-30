@@ -28,6 +28,17 @@ class CompareRequest(StrictModel):
     files: list[InputFile] = Field(min_length=1, max_length=40)
 
 
+class InspectRequest(StrictModel):
+    schemaVersion: Literal[1]
+    requestId: str = Field(min_length=1, max_length=80)
+    executionId: str = Field(min_length=1, max_length=80)
+    attemptToken: str = Field(min_length=1, max_length=80)
+    sourceType: Literal["CRM", "ASF", "WARTA"]
+    fileName: str = Field(min_length=1, max_length=255)
+    sha256: str = Field(pattern=r"^[a-fA-F0-9]{64}$")
+    contentBase64: str = Field(min_length=1)
+
+
 class DictionaryImportRequest(StrictModel):
     schemaVersion: Literal[1]
     requestId: str = Field(min_length=1, max_length=80)

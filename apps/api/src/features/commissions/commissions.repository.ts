@@ -79,4 +79,18 @@ export class CommissionsRepository {
     );
     return rows[0]?.next ?? 1;
   }
+
+  listFindingReviews(tenantId: string, runId: string, transaction?: Transaction, findingKey?: string) {
+    return this.database.query<{ findingKey: string; decisionCode: string; resolutionId: string; createdAt: Date }>(
+      `SELECT DISTINCT ON (finding_key)
+         finding_key AS "findingKey", decision_code AS "decisionCode",
+         resolution_id AS "resolutionId", created_at AS "createdAt"
+       FROM commission_resolutions
+       WHERE tenant_id = $1::uuid AND run_id = $2::uuid AND finding_key LIKE 'review:%'
+         AND decision_code IN ('review_open', 'review_reviewed')
+         ${findingKey === undefined ? "" : "AND finding_key = $3"}
+       ORDER BY finding_key, created_at DESC, resolution_id DESC`,
+      { bind: findingKey === undefined ? [tenantId, runId] : [tenantId, runId, findingKey], type: QueryTypes.SELECT, transaction },
+    );
+  }
 }

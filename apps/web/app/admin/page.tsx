@@ -12,7 +12,8 @@ type Role = "admin" | "manager" | "operator" | "reviewer" | "auditor";
 type Me = { role: Role; username: string; csrfToken: string; mustChangePassword: boolean };
 type UserRow = { userId: string; username: string; role: Role; status: string; lastLoginAt: string | null; createdAt: string; activeSessionCount: number; hasVerifiedRecoveryEmail: boolean };
 type ToolRow = { toolId: string; displayName: string; description?: string; status: string };
-type GrantRow = ToolRow & { canDiscover: boolean; canExecute: boolean; canViewResults: boolean; canDownloadResults: boolean; version: number };
+type ToolGrant = { toolId: string; canDiscover: boolean; canExecute: boolean; canViewResults: boolean; canDownloadResults: boolean; version: number };
+type GrantRow = ToolRow & ToolGrant;
 type DeletionGrant = { canDeleteData: boolean; version: number };
 type SessionRow = { sessionId: string; createdAt: string; lastSeenAt: string; expiresAt: string; revokedAt: string | null; browserLabel: string; isCurrent?: boolean };
 type InterventionRow = { interventionId: string; runId: string; toolId: string; kind: string; portal: string | null; reasonCode: string | null; status: string; priority: "normal" | "high"; dueAt: string | null; assigneeUserId: string | null; assigneeUsername: string | null; revision: number; createdAt: string; rowNumber: number; currentStep: string; runErrorCode: string | null };
@@ -160,6 +161,7 @@ export default function AdminPage() {
   const [newRunLimit, setNewRunLimit] = useState("");
   const [assignmentDrafts, setAssignmentDrafts] = useState<Record<string, AssignmentDraft>>({});
   const [auditFilters, setAuditFilters] = useState({ actorId: "", action: "", resourceType: "", resourceId: "", outcome: "", toolId: "" });
+  const toolGrantSaveRevision = useRef(0);
   const operationRequest = useRef(0);
   const interventionRequest = useRef(0);
   const operationsInFlight = useRef(false);
@@ -211,12 +213,13 @@ export default function AdminPage() {
     if (!me || me.role !== "admin" || !selectedUserId) return;
     let active = true;
     if (activeAdminSection === "resources") {
+      const saveRevision = toolGrantSaveRevision.current;
       Promise.all([
         api<{ items: GrantRow[]; canDeleteData: boolean; deletionGrantVersion: number }>(`/admin/users/${selectedUserId}/grants`),
         api<{ granted: boolean }>(`/admin/users/${selectedUserId}/commission-dictionary-grant`),
       ]).then(([grantPage, dictionaryGrant]) => {
         if (!active) return;
-        setGrants(grantPage.items);
+        if (saveRevision === toolGrantSaveRevision.current) setGrants(grantPage.items);
         const current = { canDeleteData: grantPage.canDeleteData, version: grantPage.deletionGrantVersion };
         setDeletionGrant(current); setDeletionGrantDraft(current.canDeleteData);
         setCommissionDictionaryGrant(dictionaryGrant.granted); setCommissionDictionaryGrantDraft(dictionaryGrant.granted);
@@ -290,12 +293,14 @@ export default function AdminPage() {
 
   async function saveGrant(grant: GrantRow) {
     await perform((result) => {
-      const count = (result as { unassignedInterventions?: number } | null)?.unassignedInterventions ?? 0;
-      return count ? `Uprawnienia zapisane. Zdjęto ${count} przydziałów wymagających odebranego dostępu.` : "Uprawnienia zapisane.";
+      const { userId: _userId, unassignedInterventions, ...saved } = result as ToolGrant & { userId: string; unassignedInterventions: number };
+      toolGrantSaveRevision.current += 1;
+      setGrants((current) => current.map((item) => item.toolId === saved.toolId && item.version <= saved.version ? { ...item, ...saved } : item));
+      return unassignedInterventions ? `Uprawnienia zapisane. Zdjęto ${unassignedInterventions} przydziałów wymagających odebranego dostępu.` : "Uprawnienia zapisane.";
     }, () => mutatePrivileged("admin.user.grant.set", `${selectedUserId}/${grant.toolId}`, `/admin/users/${selectedUserId}/grants/${grant.toolId}`, "PUT", {
       canDiscover: Boolean(grant.canDiscover || grant.canExecute), canExecute: grant.canExecute, canViewResults: grant.canViewResults,
       canDownloadResults: grant.canDownloadResults, expectedVersion: grant.version,
-    }));
+    }), false);
   }
 
   async function saveDeletionGrant() {
@@ -573,7 +578,7 @@ export default function AdminPage() {
           </section>
 
           <section id="resources" className="admin-section" hidden={activeAdminSection !== "resources"}>
-            <div className="admin-section-title"><div><p className="eyebrow">ZAKRES DOSTĘPU</p><h2>Dostęp do narzędzi</h2></div><p>Każdy grant określa, co dana osoba może zrobić. Brak grantu oznacza brak dostępu.</p></div>
+            <div className="admin-section-title"><div><p className="eyebrow">ZAKRES DOSTĘPU</p><h2>Dostęp do narzędzi</h2></div><p>Każdy grant dotyczy jednego narzędzia. Uruchamianie wymaga widoczności narzędzia.</p></div>
             <div className="admin-grid admin-grid-wide">
               <article className="admin-card">
                 <div className="admin-card-head"><div><h3>Konta i przypisane uprawnienia</h3><p>Wybierz konto, aby edytować dostęp do poszczególnych narzędzi.</p></div><button className="admin-quiet" disabled={busy} onClick={() => void loadAdminData()}>Odśwież</button></div>
@@ -597,10 +602,16 @@ export default function AdminPage() {
                   <div className="admin-row-actions"><span>{commissionDictionaryGrant ? "Grant aktywny" : "Brak grantu"}</span><button className="admin-button small" disabled={busy || chosenUser.role === "admin" || chosenUser.status !== "active" || commissionDictionaryGrantDraft === commissionDictionaryGrant} onClick={() => void saveCommissionDictionaryGrant()}>Zapisz grant słownika</button></div>
                 </fieldset>}
                 <div className="admin-grants">
-                  {grants.map((grant) => <fieldset key={grant.toolId} className="admin-grant">
+                  {grants.map((grant) => <fieldset key={grant.toolId} className="admin-grant" disabled={busy}>
                     <legend>{grant.displayName}<small>{grant.toolId} · {readableStatus(grant.status)}</small></legend>
                     <div className="admin-checks">
-                      {([ ["canDiscover", "Widoczność"], ["canExecute", "Uruchamianie"], ["canViewResults", "Odczyt wyników"], ["canDownloadResults", "Pobieranie plików"] ] as const).map(([key, label]) => <label key={key}><input type="checkbox" checked={grant[key]} onChange={(event) => setGrants((current) => current.map((item) => item.toolId === grant.toolId ? { ...item, [key]: event.target.checked } : item))} />{label}</label>)}
+                      {([ ["canDiscover", "Widoczność"], ["canExecute", "Uruchamianie"], ["canViewResults", "Odczyt wyników"], ["canDownloadResults", "Pobieranie plików"] ] as const).map(([key, label]) => {
+                        const requiredForExecution = key === "canDiscover" && grant.canExecute;
+                        return <label key={key}><input type="checkbox" checked={grant[key] || requiredForExecution} disabled={requiredForExecution} onChange={(event) => {
+                          const checked = event.target.checked;
+                          setGrants((current) => current.map((item) => item.toolId === grant.toolId ? { ...item, [key]: checked } : item));
+                        }} />{label}</label>;
+                      })}
                     </div>
       <div className="admin-row-actions"><span>Wersja {grant.version}</span><button className="admin-button small" disabled={busy} onClick={() => void saveGrant(grant)}>Zapisz grant</button><button className="admin-quiet danger" disabled={busy} onClick={() => requestConfirmation({ title: "Cofnąć dostęp do narzędzia?", description: `Użytkownik ${chosenUser?.username ?? ""} utraci dostęp do ${grant.displayName}. Otwarte przydziały wymagające tego grantu mogą zostać zdjęte.`, confirmLabel: "Cofnij dostęp", action: () => perform((result) => { const count = (result as { unassignedInterventions?: number } | null)?.unassignedInterventions ?? 0; return count ? `Grant cofnięty. Zdjęto ${count} przydziałów.` : "Grant cofnięty."; }, () => mutatePrivileged("admin.user.grant.revoke", `${selectedUserId}/${grant.toolId}`, `/admin/users/${selectedUserId}/grants/${grant.toolId}/revoke`, "POST", { expectedVersion: grant.version })) })}>Cofnij dostęp</button></div>
                   </fieldset>)}

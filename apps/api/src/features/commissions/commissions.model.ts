@@ -50,6 +50,7 @@ export class CommissionFileModel extends Model {
   declare validationState: CommissionFileState;
   declare rowCount: number | null;
   declare parserVersion: string | null;
+  declare inspectionReport: Record<string, unknown>;
   declare uploadedBy: string;
   declare uploadedAt: Date;
   declare deletedAt: Date | null;
@@ -68,6 +69,7 @@ registerModel(
     validationState: { type: DataTypes.STRING(20), allowNull: false, field: "validation_state" },
     rowCount: { type: DataTypes.INTEGER, allowNull: true, field: "row_count" },
     parserVersion: { type: DataTypes.STRING(80), allowNull: true, field: "parser_version" },
+    inspectionReport: { type: DataTypes.JSONB, allowNull: false, defaultValue: {}, field: "inspection_report" },
     uploadedBy: { type: DataTypes.UUID, allowNull: false, field: "uploaded_by" },
     uploadedAt: { type: DataTypes.DATE, allowNull: false, field: "uploaded_at" },
     deletedAt: { type: DataTypes.DATE, allowNull: true, field: "deleted_at" },
@@ -149,6 +151,7 @@ export class CommissionRunModel extends Model {
   declare counters: Record<string, number>;
   declare activeAttemptToken: string | null;
   declare executionLeaseUntil: Date | null;
+  declare executionAttemptCount: number;
   declare errorCode: string | null;
   declare createdAt: Date;
   declare startedAt: Date | null;
@@ -173,6 +176,7 @@ registerModel(
     counters: { type: DataTypes.JSONB, allowNull: false, defaultValue: {}, field: "counters" },
     activeAttemptToken: { type: DataTypes.UUID, allowNull: true, field: "active_attempt_token" },
     executionLeaseUntil: { type: DataTypes.DATE, allowNull: true, field: "execution_lease_until" },
+    executionAttemptCount: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0, field: "execution_attempt_count" },
     errorCode: { type: DataTypes.STRING(64), allowNull: true, field: "error_code" },
     createdAt: { type: DataTypes.DATE, allowNull: false, field: "created_at" },
     startedAt: { type: DataTypes.DATE, allowNull: true, field: "started_at" },

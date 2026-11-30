@@ -1,5 +1,5 @@
-import AccessWorkspace from "./AccessWorkspace";
+import { redirect } from "next/navigation";
 
 export default function AccessPage() {
-  return <AccessWorkspace />;
+  redirect("/team");
 }

@@ -24,7 +24,7 @@ const databaseUrl = parsedUrl.toString();
 process.env.DATABASE_URL = databaseUrl;
 const currentSourceModes = ["snapshot", "evaluation", "export", "finalize", "download", "mfa", "registry", "corrections"];
 const tenantScopeModes = ["registry", "corrections", "enrichment", "groups", "grouping-perf", "users", "users-empty", "tenant-scope", "teams", "admin-users", "registry-jobs", "reports", "deletion", "backup-restore", "run-control", "commission"];
-const latestMigration = tenantScopeModes.includes(mode) ? 69 : currentSourceModes.includes(mode) ? 12 : ["empty", "artifacts"].includes(mode) ? 9 : ["policies", "pesel"].includes(mode) ? 8 : 7;
+const latestMigration = mode === "commission" ? 72 : tenantScopeModes.includes(mode) ? 69 : currentSourceModes.includes(mode) ? 12 : ["empty", "artifacts"].includes(mode) ? 9 : ["policies", "pesel"].includes(mode) ? 8 : 7;
 
 function createImportService() {
   const { ImportService } = require("../dist/features/imports/import.service");
@@ -42,7 +42,13 @@ function createAuditService() {
 }
 
 const sequelize = new Sequelize(databaseUrl, { logging: false });
-const migrationPattern = latestMigration === 69
+const migrationPattern = latestMigration === 72
+  ? "0{0[1-9],1[0-9],2[0-9],3[0-9],4[0-9],5[0-9],6[0-9],7[0-2]}-*.js"
+  : latestMigration === 71
+  ? "0{0[1-9],1[0-9],2[0-9],3[0-9],4[0-9],5[0-9],6[0-9],7[01]}-*.js"
+  : latestMigration === 70
+  ? "0{0[1-9],1[0-9],2[0-9],3[0-9],4[0-9],5[0-9],6[0-9],70}-*.js"
+  : latestMigration === 69
   ? "0{0[1-9],1[0-9],2[0-9],3[0-9],4[0-9],5[0-9],6[0-9]}-*.js"
   : latestMigration === 67
   ? "0{0[1-9],1[0-9],2[0-9],3[0-9],4[0-9],5[0-9],6[0-7]}-*.js"
@@ -191,6 +197,9 @@ async function upThroughLatestTenantSchema() {
   if (latestMigration >= 67) tenantMigrations.push("067-commission-execution-lease.js");
   if (latestMigration >= 68) tenantMigrations.push("068-lead-contacted-status.js");
   if (latestMigration >= 69) tenantMigrations.push("069-personal-lead-pools.js");
+  if (latestMigration >= 70) tenantMigrations.push("070-commission-retry-budget.js");
+  if (latestMigration >= 71) tenantMigrations.push("071-commission-file-inspections.js");
+  if (latestMigration >= 72) tenantMigrations.push("072-commission-worker-auth-lock-capability.js");
   for (const migration of tenantMigrations) {
     smokeStage = `tenant_schema_${migration}`;
     await upThrough(migration);

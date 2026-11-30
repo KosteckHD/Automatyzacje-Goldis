@@ -11,6 +11,10 @@ node_modules/
 .goldis-local-secrets/
 dist/
 coverage/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.tsbuildinfo
 *.log
 uploads/
 exports/

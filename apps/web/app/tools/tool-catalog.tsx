@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import { uiLabels } from "../lib/ui-labels";
+import { PlatformRoleContext } from "../platform-route-frame";
 
 type Tool = {
   toolId: string; displayName: string; description: string; status: "available" | "maintenance" | "disabled";
@@ -11,6 +12,7 @@ type Tool = {
 const statusLabels: Record<Tool["status"], string> = { available: "Dostępne", maintenance: "Przerwa techniczna", disabled: "Wyłączone" };
 
 export default function ToolCatalog() {
+  const role = useContext(PlatformRoleContext);
   const [items, setItems] = useState<Tool[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -35,10 +37,12 @@ export default function ToolCatalog() {
       : items.length ? <section className="tool-catalog-grid" aria-label="Dostępne narzędzia">{items.map((tool) => {
         const isOc = tool.toolId === "oc-policy-verification";
         const isCommission = tool.toolId === "commission-comparison";
-        const href = isOc ? tool.access.canExecute ? "/tools/oc-policy-verification" : tool.access.canViewResults || tool.access.canDownloadResults ? "/results/oc-policy-verification" : null
+        const canBrowseOc = Boolean(role) && (tool.access.canViewResults || tool.access.canDownloadResults);
+        const ocResultsHref = role === "operator" ? "/my-results" : "/results/oc-policy-verification";
+        const href = isOc ? tool.access.canExecute ? "/tools/oc-policy-verification" : canBrowseOc ? ocResultsHref : null
           : isCommission && (tool.access.canExecute || tool.access.canViewResults || tool.access.canDownloadResults) ? "/tools/commission-comparison" : null;
         const action = isCommission ? tool.access.canExecute ? "Otwórz porównywarkę" : "Przeglądaj analizy"
-          : tool.access.canExecute ? `Otwórz ${uiLabels.ocVerification}` : tool.access.canViewResults || tool.access.canDownloadResults ? `Przeglądaj pulę firm` : "Dostęp ograniczony";
+          : tool.access.canExecute ? `Otwórz ${uiLabels.ocVerification}` : canBrowseOc ? role === "operator" ? uiLabels.myCompanies : "Przeglądaj pulę firm" : "Dostęp ograniczony";
         return <article className="lead-panel tool-catalog-card" key={tool.toolId}>
           <div className="tool-catalog-card-head"><span className="tool-catalog-mark" aria-hidden="true">{isOc ? "OC" : isCommission ? "PR" : "AU"}</span><span className={`tool-catalog-status status-${tool.status}`}>{statusLabels[tool.status] ?? tool.status}</span></div>
           <h2>{isOc ? uiLabels.ocVerification : tool.displayName}</h2><p>{isOc ? "Wgraj bazę firm, sprawdź dane i odbierz wyniki OC." : tool.description}</p>

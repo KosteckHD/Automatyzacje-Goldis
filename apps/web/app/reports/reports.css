@@ -17,6 +17,7 @@
 .reports-table-panel .lead-section-heading { margin-bottom: 12px; }
 .reports-table-panel h3 { margin: 0; font-size: 15px; }
 .reports-table-panel p { margin: 5px 0 0; color: #a8a9ae; font-size: 12px; }
+.lead-app-shell .reports-page .team-table td:last-child { background: #fff; color: #25231e; }
 .reports-footnote { margin: 0; color: #a8a9ae; font-size: 12px; }
 .reports-operational-kpis { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 @media (max-width: 1050px) { .reports-filter { grid-template-columns: repeat(2,minmax(0,1fr)); } .reports-filter > p { grid-column: 1 / -1; } .reports-kpis, .reports-operational-kpis { grid-template-columns: repeat(3,minmax(0,1fr)); } }

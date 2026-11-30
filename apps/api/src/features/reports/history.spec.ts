@@ -85,6 +85,7 @@ test("historia wyników zwraca jawny zerowy wynik, counts i kursor stabilny po c
         {
           id: firstId,
           batch_id: secondId,
+          source_file_name: "Baza.xlsx",
           row_number: 12,
           tool_id: "oc-policy-verification",
           status: "no_matching_policies",
@@ -99,6 +100,7 @@ test("historia wyników zwraca jawny zerowy wynik, counts i kursor stabilny po c
         {
           id: secondId,
           batch_id: secondId,
+          source_file_name: "Baza.xlsx",
           row_number: 13,
           tool_id: "oc-policy-verification",
           status: "completed",
@@ -115,6 +117,7 @@ test("historia wyników zwraca jawny zerowy wynik, counts i kursor stabilny po c
       {
         id: secondId,
         batch_id: secondId,
+        source_file_name: "Baza.xlsx",
         row_number: 13,
         tool_id: "oc-policy-verification",
         status: "completed",

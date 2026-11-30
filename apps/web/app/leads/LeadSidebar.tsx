@@ -54,14 +54,15 @@ export default function LeadSidebar({ role, pathname, onExpandedChange, canViewR
   const expanded = pinned || hovered;
   const roleLabel = role === "admin" ? "Administrator" : role === "manager" ? "Menedżer" : role === "reviewer" ? "Recenzent" : role === "auditor" ? "Audytor" : "Pracownik";
   const links = [...(role === "auditor" ? [] : baseLinks.filter((link) =>
-      (canViewResults || !["/my-results", "/results/oc-policy-verification"].includes(link.href))
+      (role === "admin" || !["/runs", "/imports"].includes(link.href))
+      && (canViewResults || !["/my-results", "/results/oc-policy-verification"].includes(link.href))
+      && (role !== "operator" || link.href !== "/results/oc-policy-verification")
       && (canDiscoverTools || link.href !== "/tools"))),
     ...(role === "operator" ? [
       { label: "Moje korekty", href: "/review", icon: "review" as const, section: "work" as const },
     ] : []),
     ...(role === "manager" ? [
       { label: "Pracownicy", href: "/team", icon: "people" as const, section: "manage" as const },
-      { label: "Dostępy", href: "/access", icon: "access" as const, section: "manage" as const },
       { label: "Raporty", href: "/reports", icon: "report" as const, section: "manage" as const },
     ] : []),
     ...(role && ["manager", "admin", "reviewer"].includes(role)

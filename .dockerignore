@@ -20,7 +20,12 @@ exports
 
 # Exclude local diagnostic artifacts from runtime images.
 output
+outputs
 .git-backups
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/*.tsbuildinfo
 
 # Local UI preview server metadata includes a runtime token.
 apps/web/.impeccable/live/

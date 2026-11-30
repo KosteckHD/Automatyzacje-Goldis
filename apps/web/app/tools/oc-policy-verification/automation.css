@@ -212,9 +212,10 @@
 .prepared-set-company-review>summary:focus-visible { outline: 2px solid var(--oc-gold); outline-offset: 2px; }
 .prepared-set-company-review .company-selection { margin: 0 0 14px; }
 .oc-operation .submission-counts dd { font-variant-numeric: tabular-nums; }
+.oc-step-panel-content .upload-card .oc-upload-intro { margin: 0; }
 .oc-step-panel-content .upload-card .oc-upload-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 17px; }
+.oc-upload-sources { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); align-items: start; gap: 16px; }
 .oc-step-panel-content .upload-card .oc-upload-dropzone { display: grid; min-height: 218px; justify-items: center; align-content: center; gap: 7px; padding: 22px; border: 1px dashed #77747b; border-radius: 6px; background: radial-gradient(ellipse at center, #17171d 0%, #101015 72%); text-align: center; transition: border-color 140ms ease, background-color 140ms ease; }
-.oc-step-panel-content .upload-card .oc-upload-dropzone.is-dragging { border-color: var(--oc-gold-bright); background-color: #d9b65f12; }
 .oc-upload-icon { width: 34px; height: 34px; margin-bottom: 3px; fill: none; stroke: var(--oc-text); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .oc-step-panel-content .upload-card .oc-upload-dropzone>strong { color: var(--oc-text); font-size: .95rem; }
 .oc-step-panel-content .upload-card .oc-upload-dropzone>span { color: var(--oc-muted); font-size: .76rem; }
@@ -222,6 +223,23 @@
 .oc-step-panel-content .upload-card .oc-upload-browse:hover { border-color: var(--oc-gold); color: var(--oc-gold-bright); }
 .oc-step-panel-content .upload-card .oc-upload-browse:focus-within { outline: 2px solid var(--oc-gold); outline-offset: 2px; }
 .oc-step-panel-content .upload-card .oc-upload-browse input[type="file"] { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); clip-path: inset(50%); white-space: nowrap; }
+.oc-step-panel-content .upload-card .oc-upload-browse:has(input:disabled) { opacity: .6; cursor: default; }
+.oc-saved-imports { min-width: 0; }
+.oc-saved-imports h3 { margin: 0; color: var(--oc-text); font-size: .9rem; }
+.oc-saved-imports-hint, .oc-saved-imports-status { margin: 4px 0 8px; color: var(--oc-muted); font-size: .8rem; }
+.oc-saved-imports-list { max-height: 13rem; overflow-y: auto; margin: 0; padding: 0; border: 1px solid var(--oc-line); border-radius: 6px; background: var(--oc-panel); list-style: none; }
+.oc-saved-imports-list li + li { border-top: 1px solid var(--oc-line); }
+.oc-saved-imports-list a { display: grid; min-height: 48px; align-content: center; gap: 3px; padding: 7px 12px; color: var(--oc-text); text-decoration: none; }
+.oc-saved-imports-list a[draggable="true"] { cursor: grab; }
+.oc-saved-imports-list a[draggable="true"]:active { cursor: grabbing; }
+.oc-saved-imports-list a[href]:hover { background: var(--oc-raised); }
+.oc-saved-imports-list a:focus-visible { outline: 2px solid var(--oc-gold-bright); outline-offset: -2px; }
+.oc-saved-imports-list a[aria-disabled="true"] { opacity: .6; }
+.oc-saved-import-name { overflow: hidden; font-size: .84rem; font-weight: 650; text-overflow: ellipsis; white-space: nowrap; }
+.oc-saved-import-meta { display: flex; flex-wrap: wrap; column-gap: 10px; color: var(--oc-muted); font-size: .75rem; }
+.oc-step-panel-content .oc-saved-imports .oc-saved-imports-more { min-height: 44px; margin-top: 4px; padding: 4px 8px; border: 0; background: transparent; color: var(--oc-gold-bright); font-size: .8rem; font-weight: 600; }
+.oc-step-panel-content .oc-saved-imports .oc-saved-imports-more:hover:not(:disabled) { background: transparent; text-decoration: underline; text-underline-offset: 4px; }
+.oc-saved-imports-more:focus-visible { outline: 2px solid var(--oc-gold-bright); outline-offset: 2px; }
 .oc-step-panel-content .upload-card .oc-upload-file { display: grid; min-height: 64px; grid-template-columns: 30px minmax(0, 1fr) auto auto; align-items: center; gap: 12px; padding: 10px 15px; border: 1px solid var(--oc-line); border-radius: 6px; background: #121217; }
 .oc-upload-file-icon { display: grid; width: 28px; height: 32px; place-items: center; border: 1px solid #d9b65f4a; border-radius: 4px; color: var(--oc-gold); }
 .oc-upload-file-icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
@@ -324,6 +342,7 @@
 .oc-automation .oc-step-panel-content :is(.submission-selection, .submission-counts, .company-selection, .oc-interventions, .oc-run-list, .oc-run-detail, .oc-result-detail, .oc-health, .oc-upload-file) { background: var(--oc-raised); color: var(--oc-text); }
 .oc-automation .oc-step-panel-content :is(.enrichment-runtime-status[data-state="ready"], .enrichment-runtime-status[data-state="warning"], .enrichment-runtime-status[data-state="disabled"]) { background: #f7f6f2; color: var(--oc-text); }
 .oc-automation .oc-step-panel-content .upload-card .oc-upload-dropzone { background: #faf9f6; }
+.oc-automation .oc-step-panel-content .upload-card .oc-upload-dropzone.is-dragging { border-color: var(--oc-gold-bright); background: #f7f0df; }
 .oc-automation .oc-step-panel-content .upload-card .oc-upload-browse,
 .oc-automation .oc-step-panel-content :is(.row-tools button, .row-pagination button, .review-button, .review-actions button, .review-pagination button, .enrichment-job-history button, .company-selection-pages button, .company-selection-error button, .oc-interventions button) { background: #fff; color: var(--oc-text); }
 .oc-automation .oc-step-panel-content :is(.prepared-set-progress-head button, .oc-operation button:not(.submission-primary), .oc-run-grid button, .oc-results table button) { background: #fff; color: var(--oc-text); border-color: var(--oc-control-border); }

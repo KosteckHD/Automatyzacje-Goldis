@@ -30,6 +30,8 @@ Zachować źródłowy numer oraz klucz porównania. Numery są tekstem:
 | Allianz | Końcowy człon po ostatnim myślniku; bez myślnika numer pozostaje bez zmian. |
 | PZU | Uzgodnione dopasowanie numeru z sufiksem, z ochroną przed kilkoma możliwymi wznowieniami. |
 
+W ASF można potwierdzić także skrót numeru Allianz z prefiksem `260`, pojedynczy wariant sufiksu EUROINS i prefiks TUW TUW zgodny z kodem ryzyka. Warunkiem jest zgodna data umowy ASF i wystawienia CRM oraz jeden numer bazowy przypisany do jednej polisy w całym dostarczonym CRM. Reguła działa również w kontroli raportów względem CRM.
+
 Pozostałe reguły i ograniczone aliasy TU przenieść z v7 wraz z testami. Nie zamieniać ich w globalne porównywanie końcówek. Alias DA Direkt → OMINIMO pozostaje ograniczony do rozpoznanego formatu numeru, a nie całego TU.
 
 Dopasowanie ma poziom: dokładne, potwierdzona reguła formatu, kandydat albo brak. Kolizja kilku numerów lub różnica TU pozostaje kandydatem. Wiele rat/ryzyk jednego potwierdzonego numeru nie jest kolizją.
@@ -49,7 +51,13 @@ Stawkę wybiera OFWCA danego wiersza rozliczenia. Aliasy nazw/ID pochodzą z wer
 7. Status nieoferowania lub braku stawki w obecności rzeczywistego rozliczenia daje informację do wyjaśnienia; nie usuwa tego rozliczenia.
 8. Brak jednoznacznego przypisania, pakietu lub progu nie pozwala wybrać takiej stawki, która akurat pasuje do procentu ASF.
 
-W pierwszym wydaniu nie rozstrzygamy nowych pakietów i kodów poza v7. Każda nowa interpretacja jest nową wersją reguł z osobnymi testami.
+Nowe snapshoty reguł przechowują TU, profil, kod/nazwę ryzyka, wariant, OFWCA, priorytet, źródło, status pewności i jawny okres obowiązywania wraz z podstawą daty (`CRM_ISSUE_DATE` albo `REPORT_CONTRACT_DATE`). W imporcie słownika można podać opcjonalne kolumny od G: `Obowiązuje od`, `Obowiązuje do`, `Podstawa daty`, `Status reguły`, `Priorytet`, `Profil`, `Kod ryzyka`. Puste pola zachowują metadane poprzedniej wersji; `BRAK` czyści granicę daty. Stare reguły bez dat otrzymują status nieznanej historii i dalej działają w przypiętym snapshotcie bez dopowiadania ich historycznego okresu.
+
+Reguły z okresem porównujemy po zadeklarowanej dacie, z włączonymi granicami. Brak wymaganej daty albo luka w obowiązywaniu daje wyjaśnienie zamiast dopasowania stawki. Najpierw obowiązuje wyższy priorytet, a przy równym priorytecie bardziej szczegółowy warunek; dla remisu z tą samą stawką wybór jest stabilny. Publikacja odrzuca reguły o tej samej specyficzności i priorytecie, których warunki i daty mogą się pokrywać, gdy stawki są różne. Otrzymany procent ASF nie bierze udziału w wyborze.
+
+Gdy brakuje reguły dla kodu lub wariantu, silnik może porównać wiersz z próbną stawką z ASF. Potrzebne są co najmniej dwie inne, jednoznacznie dopasowane polisy z tym samym TU, OFWCA, profilem, ryzykiem, grupą i rodzajem sprzedaży. Przykłady muszą mieć tę samą stawkę. Z porównania wyłączamy zwroty, korekty, niedodatnie inkaso i możliwe duplikaty. W przypadku składników OC i AC Allianz sprawdzamy dodatkowo zgodność zestawu kodów w rozbiciu pakietu.
+
+Stawka próbna i odsyłacz do przykładu zapisują się w wyniku analizy. Przy rozbieżności pozycja pozostaje do sprawdzenia ze wskazaną stawką próbną. Słownik zachowuje pierwszeństwo, a przykład z ASF nie wyznacza warunków umowy ani podstawy prowizji od całego pakietu.
 
 ### Próbne reguły PZU dla sprawdzonego zbioru
 
@@ -70,7 +78,13 @@ To próba oparta na zaobserwowanych raportach, zatwierdzona przez użytkownika d
 
 **CRM → rozliczenia:** dla wybranego okresu szukamy we wszystkich wybranych, właściwych raportach. Dla Warty obecność w ASF albo Warcie wystarcza; nie wymagamy obecności w obu naraz. UNIQA w ASF i brak osobnego raportu muszą być opisane zgodnie z rzeczywistym zestawem danych.
 
+W bezpośrednim raporcie Warty numer z sufiksem `W` i dwiema cyframi można powiązać z 12-cyfrowym numerem bazowym CRM, gdy zgadza się nazwa ubezpieczającego i występuje jedna polisa CRM oraz jeden numer raportu dla tej podstawy. Sprawdzamy także CRM spoza badanego okresu. Wiele wierszy z tym samym numerem raportu może oznaczać raty. Decyzja działa w obu kierunkach kontroli i ma zapisaną podstawę dopasowania.
+
 **Rozliczenia → CRM:** przeszukujemy cały dostarczony CRM. Grupujemy według TU, źródła i numeru po normalizacji, zachowując wszystkie wiersze źródłowe. Data umowy ASF w okresie, poza okresem i brak daty Warty są oddzielnymi informacjami. Tych grup nie doliczamy do liczby polis z CRM bez rozliczenia.
+
+Warta bezpośrednia zachowuje osobno kwotę zafakturowaną i do zafakturowania. Składka CRM ma charakter informacyjny. Okres pochodzi z pola pozycji lub z jawnego zakresu „Okres rozliczeniowy” nad tabelą. Pozycje bez ustalonego okresu mają osobny filtr. Wiarygodny identyfikator może scalić powtórzony wiersz o tym samym numerze, OFWCA, okresie, kwotach i statusie, z zachowaniem odsyłaczy do kopii. Zmiana stanu tego samego ID pozostaje nierozstrzygnięta. Pozycje o niepewnym dopasowaniu do CRM, możliwe duplikaty bez ID, błędne lub dwie niezerowe kwoty oraz ujemne kwoty bez jawnego oznaczenia korekty lub zwrotu pozostają poza potwierdzonymi sumami. Filtrowanie OFWCA następuje przed grupowaniem i sumowaniem.
+
+Taką samą kwotę dla tej samej polisy i OFWCA, wykazaną w różnych raportach raz jako oczekującą, a raz jako zafakturowaną, traktuje się jako możliwą zmianę statusu także wtedy, gdy inkaso różni się między raportami. Obie pozycje pozostają do wyjaśnienia, chyba że ich niepuste identyfikatory są różne. Wyłączone pozycje sprawiają, że sumy są częściowe.
 
 Niepewny numer nie jest pewnym brakiem. Brak w dostarczonych plikach nie potwierdza niewypłacenia prowizji.
 

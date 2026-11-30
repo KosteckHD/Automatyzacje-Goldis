@@ -12,6 +12,11 @@
   font: 600 .61rem/1 var(--font-data), monospace;
 }
 .lead-sidebar.is-collapsed .lead-nav-badge { display: none; }
+.platform-route-frame,
+.route-frame-sidebar-slot,
+.route-frame-main,
+.route-frame-toolbar-slot { display: contents; }
+
 .platform-content { max-width: 1580px; }
 .platform-content>.lead-page-heading { margin-bottom: 23px; }
 .platform-content>.lead-page-heading .lead-primary { display: inline-flex; align-items: center; gap: 13px; }

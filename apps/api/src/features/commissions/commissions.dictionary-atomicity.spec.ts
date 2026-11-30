@@ -132,6 +132,31 @@ test("edycja słownika zapisuje snapshot, rewizję i audyt w tej samej transakcj
   }
 });
 
+test("metadane okresu reguły przetrwają usunięcie stawki i ponowne jej dodanie", async () => {
+  const initial = snapshot();
+  const entry = initial.client_dictionary.entries[0] as Record<string, unknown>;
+  entry.tu = "PZU";
+  entry.rule_metadata = { effective_from: "2026-06-01", effective_to: "2026-09-30", date_basis: "CRM_ISSUE_DATE",
+    validity_status: "KNOWN", confidence: "TRIAL", priority: 5, profile: "PZU POS", risk_code: "AUTO-OC" };
+  const harness = makeHarness(initial);
+  try {
+    await harness.service.editDictionaryEntry({ tenantId, userId, role: "admin" }, dictionaryVersionId, "SL-0001",
+      { revision: 1, agent: "Ola", status: "MISSING" });
+    await harness.service.editDictionaryEntry({ tenantId, userId, role: "admin" }, dictionaryVersionId, "SL-0001",
+      { revision: 2, agent: "Ola", status: "RATE", rate: 20 });
+    const saved = readSnapshot(harness.row.snapshotCiphertext);
+    const rule = (saved.rules as Record<string, Record<string, unknown>>).CLIENT_SL_0001_OLA;
+    assert.equal(rule.effective_from, "2026-06-01");
+    assert.equal(rule.effective_to, "2026-09-30");
+    assert.equal(rule.confidence, "TRIAL");
+    assert.equal(rule.profile, "PZU POS");
+    assert.equal(rule.risk_code, "AUTO-OC");
+    assert.equal(rule.rate, 20);
+  } finally {
+    harness.cleanup();
+  }
+});
+
 test("niepoprawny zaszyfrowany snapshot jest odrzucany bez save ani audytu", async () => {
   const malformed = snapshot();
   (malformed.client_dictionary.entries[0] as unknown as { agents: Record<string, unknown> }).agents = {

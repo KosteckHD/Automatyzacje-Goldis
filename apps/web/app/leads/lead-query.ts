@@ -1,9 +1,11 @@
 export type LeadScope = "mine" | "pool";
 export type ContactStatus = "not_contacted" | "contacted" | "offer_accepted" | "not_interested";
+export type PhoneFilter = "any" | "mobile" | "phone" | "none";
 export type LeadViewQuery = Readonly<{
   scope: LeadScope;
   search: string;
   contactStatus: ContactStatus | "";
+  phoneFilter: PhoneFilter | "";
   resultSetId: string | null;
   cursor: string | null;
   page?: number;
@@ -12,7 +14,7 @@ export type LeadViewQuery = Readonly<{
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const CONTACT_STATUSES = new Set<ContactStatus>(["not_contacted", "contacted", "offer_accepted", "not_interested"]);
-const RETURN_QUERY_KEYS = new Set(["scope", "search", "contactStatus", "resultSetId", "cursor", "direction", "page"]);
+const RETURN_QUERY_KEYS = new Set(["scope", "search", "contactStatus", "phoneFilter", "resultSetId", "cursor", "direction", "page"]);
 
 function single(params: URLSearchParams, key: string): string | null {
   const values = params.getAll(key);
@@ -31,6 +33,8 @@ export function parseLeadViewQuery(search: string, defaultScope: LeadScope): Lea
   if (searchValue.length > 120) throw new Error("Fraza wyszukiwania może mieć maksymalnie 120 znaków.");
   const statusValue = single(params, "contactStatus") ?? "";
   if (statusValue && !CONTACT_STATUSES.has(statusValue as ContactStatus)) throw new Error("Nieprawidłowy status kontaktu w adresie.");
+  const phoneFilter = single(params, "phoneFilter") ?? "";
+  if (phoneFilter && !["any", "mobile", "phone", "none"].includes(phoneFilter)) throw new Error("Nieprawidłowy filtr numeru telefonu w adresie.");
   const resultSetId = single(params, "resultSetId");
   if (resultSetId && !UUID.test(resultSetId)) throw new Error("Nieprawidłowy identyfikator wyników w adresie.");
   const cursor = single(params, "cursor");
@@ -41,7 +45,7 @@ export function parseLeadViewQuery(search: string, defaultScope: LeadScope): Lea
   if (directionValue !== "next" && directionValue !== "previous") throw new Error("Nieprawidłowy kierunek stronicowania.");
   if (directionValue === "previous" && !cursor) throw new Error("Adres poprzedniej strony nie zawiera kursora.");
 
-  return { scope, search: searchValue, contactStatus: statusValue as ContactStatus | "", resultSetId, cursor, direction: directionValue, page };
+  return { scope, search: searchValue, contactStatus: statusValue as ContactStatus | "", phoneFilter: phoneFilter as PhoneFilter | "", resultSetId, cursor, direction: directionValue, page };
 }
 
 export function serializeLeadViewQuery(query: LeadViewQuery, includePagination = true): string {
@@ -49,6 +53,7 @@ export function serializeLeadViewQuery(query: LeadViewQuery, includePagination =
   params.set("scope", query.scope);
   if (query.search) params.set("search", query.search);
   if (query.contactStatus) params.set("contactStatus", query.contactStatus);
+  if (query.phoneFilter) params.set("phoneFilter", query.phoneFilter);
   if (query.resultSetId) params.set("resultSetId", query.resultSetId);
   if (includePagination && query.cursor) {
     params.set("cursor", query.cursor);

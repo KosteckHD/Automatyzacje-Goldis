@@ -52,6 +52,59 @@ class DictionaryImportTests(unittest.TestCase):
         self.assertEqual(entries[0]["agents"]["Ola"]["rate"], 15)
         self.assertEqual(entries[0]["agents"]["Maciek"]["rate"], 15)
         self.assertEqual(preset["client_dictionary"]["stats"]["entries"], 653)
+        first_rule_id = entries[0]["agents"]["Ola"]["rule_id"]
+        self.assertIsNone(preset["rules"][first_rule_id]["effective_from"])
+        self.assertEqual(preset["rules"][first_rule_id]["validity_status"], "UNKNOWN")
+        self.assertEqual(preset["rules"][first_rule_id]["confidence"], "LEGACY")
+
+    def test_optional_rule_metadata_columns_are_imported_into_each_agent_rule(self):
+        with tempfile.TemporaryDirectory(dir=TEST_TMP) as directory:
+            source = Path(directory) / "dictionary.xlsx"
+            write_dictionary(source)
+            book = load_workbook(source)
+            sheet = book.active
+            for col, name in enumerate(("Obowiązuje od", "Obowiązuje do", "Podstawa daty", "Status reguły", "Priorytet", "Profil", "Kod ryzyka"), 7):
+                sheet.cell(7, col, name)
+            for col, value in enumerate(("2026-06-01", "2026-09-30", "DATA WYSTAWIENIA CRM", "TRIAL", 25, "PZU POS", "AUTO-OC"), 7):
+                sheet.cell(8, col, value)
+            book.save(source); book.close()
+            preset = import_client_workbook(source, "draft-meta", "dictionary.xlsx")
+        entry = preset["client_dictionary"]["entries"][0]
+        for person in ("Ola", "Maciek"):
+            rule = preset["rules"][entry["agents"][person]["rule_id"]]
+            self.assertEqual((rule["effective_from"], rule["effective_to"], rule["date_basis"]),
+                             ("2026-06-01", "2026-09-30", "CRM_ISSUE_DATE"))
+            self.assertEqual((rule["confidence"], rule["priority"], rule["profile"], rule["risk_code"], rule["ofwca"]),
+                             ("TRIAL", 25, "PZU POS", "AUTO-OC", person))
+
+    def test_invalid_rule_period_is_rejected_at_import(self):
+        with tempfile.TemporaryDirectory(dir=TEST_TMP) as directory:
+            source = Path(directory) / "dictionary.xlsx"
+            write_dictionary(source)
+            book = load_workbook(source)
+            sheet = book.active
+            sheet.cell(7, 7, "Obowiązuje od"); sheet.cell(7, 8, "Obowiązuje do")
+            sheet.cell(8, 7, "2026-10-01"); sheet.cell(8, 8, "2026-06-01")
+            book.save(source); book.close()
+            with self.assertRaisesRegex(ValueError, "późniejsza"):
+                import_client_workbook(source, "draft-bad", "dictionary.xlsx")
+
+    def test_blank_metadata_columns_on_later_import_preserve_published_rule_periods(self):
+        with tempfile.TemporaryDirectory(dir=TEST_TMP) as directory:
+            source = Path(directory) / "dictionary.xlsx"
+            write_dictionary(source)
+            book = load_workbook(source)
+            sheet = book.active
+            for col, name in enumerate(("Obowiązuje od", "Obowiązuje do", "Status reguły"), 7): sheet.cell(7, col, name)
+            for col, value in enumerate(("2026-06-01", "2026-09-30", "CONFIRMED"), 7): sheet.cell(8, col, value)
+            book.save(source); book.close()
+            first = import_client_workbook(source, "draft-first", "dictionary.xlsx")
+            write_dictionary(source)
+            second = import_client_workbook(source, "draft-second", "dictionary.xlsx", previous_preset=first)
+        entry = second["client_dictionary"]["entries"][0]
+        rule = second["rules"][entry["agents"]["Ola"]["rule_id"]]
+        self.assertEqual((rule["effective_from"], rule["effective_to"], rule["confidence"]),
+                         ("2026-06-01", "2026-09-30", "CONFIRMED"))
 
     def test_missing_existing_rows_are_not_silently_dropped(self):
         with tempfile.TemporaryDirectory(dir=TEST_TMP) as directory:

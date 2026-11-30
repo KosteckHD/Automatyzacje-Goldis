@@ -19,6 +19,7 @@ from goldis_commissions.client_dictionary import import_client_workbook
 from goldis_commissions.engine import run
 from goldis_commissions.exporters.xlsx import build_report
 from goldis_commissions.importers.workbook import WorkbookInputError, validate_workbook
+from goldis_commissions.importers.source_inspection import PARSER_VERSION, inspect_source_file
 
 
 def _safe_name(value: str, fallback: str) -> str:
@@ -79,6 +80,17 @@ def import_dictionary(payload: dict[str, Any]) -> dict[str, Any]:
             payload.get("previousPreset"),
         )
     return {"engineVersion": ENGINE_VERSION, "preset": preset}
+
+
+def inspect(payload: dict[str, Any]) -> dict[str, Any]:
+    item = {
+        "fileName": payload.get("fileName"),
+        "sha256": payload.get("sha256"),
+        "contentBase64": payload.get("contentBase64"),
+    }
+    data, name = _decode_file(item, {".xlsx"})
+    report = inspect_source_file(data, str(payload.get("sourceType", "")), name)
+    return {"engineVersion": ENGINE_VERSION, "inspection": report}
 
 
 def compare(payload: dict[str, Any]) -> dict[str, Any]:
@@ -144,7 +156,7 @@ def export(payload: dict[str, Any]) -> dict[str, Any]:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("operation", choices=["compare", "dictionary-import", "export"])
+    parser.add_argument("operation", choices=["compare", "dictionary-import", "export", "inspect"])
     args = parser.parse_args()
     try:
         if os.name == "posix":
@@ -153,10 +165,11 @@ def main() -> None:
             resource.setrlimit(resource.RLIMIT_FSIZE, (64 * 1024 * 1024, 64 * 1024 * 1024))
             resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
         payload = _read_payload()
-        response = {"compare": compare, "dictionary-import": import_dictionary, "export": export}[args.operation](payload)
+        response = {"compare": compare, "dictionary-import": import_dictionary, "export": export, "inspect": inspect}[args.operation](payload)
         sys.stdout.write(json.dumps(response, ensure_ascii=False, separators=(",", ":"), default=str))
     except WorkbookInputError as exc:
-        sys.stdout.write(json.dumps({"errorCode": exc.code, "message": str(exc)}, ensure_ascii=False))
+        status = 422 if exc.code in {"FORMULA_REQUIRES_VALUE", "SLOWNIK_INCOMPLETE", "ENGINE_INPUT_INVALID", "DICTIONARY_REQUIRED", "NO_CRM_POLICIES_IN_PERIOD"} else 400
+        sys.stdout.write(json.dumps({"errorCode": exc.code, "message": str(exc), "statusCode": status}, ensure_ascii=False))
         raise SystemExit(2)
     except ValueError as exc:
         message = str(exc)

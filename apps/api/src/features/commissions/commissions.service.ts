@@ -14,8 +14,8 @@ import type { Transaction } from "sequelize";
 import { AuditService } from "../audit/public";
 import type { SessionPrincipal } from "../auth";
 import { ArtifactCryptoError, decryptStoredArtifactBytes, encryptArtifactBytes } from "../results/public";
-import { CommissionEngineClient } from "./commission-engine-client";
-import { deleteCommissionFile, sha256, writeCommissionFile } from "./commission-file-store";
+import { CommissionEngineClient, CommissionEngineClientError } from "./commission-engine-client";
+import { deleteCommissionFile, readCommissionFile, sha256, writeCommissionFile } from "./commission-file-store";
 import {
   CommissionAgentModel,
   CommissionDictionaryGrantModel,
@@ -30,6 +30,13 @@ import {
 } from "./commissions.model";
 import { CommissionsRepository } from "./commissions.repository";
 import { parseEditDictionaryEntryInput } from "./commission-dictionary-input";
+import {
+  commissionReviewFindings,
+  commissionRunIdPattern,
+  reviewDecisions,
+  reviewKeyPattern,
+  type CommissionReviewState,
+} from "./commission-finding-review";
 
 const maxFileBytes = 16 * 1024 * 1024;
 type Scope = Pick<SessionPrincipal, "tenantId" | "userId" | "role">;
@@ -44,9 +51,21 @@ type FileRow = {
   validationState: string;
   rowCount: number | null;
   parserVersion: string | null;
+  inspectionReport: InspectionReport;
   uploadedBy: string;
   uploadedAt: Date;
   deletedAt: Date | null;
+};
+type InspectionReport = {
+  sourceType: string;
+  parserVersion: string;
+  recognizedSheets: string[];
+  rowCount: number;
+  rejectedRowCount: number;
+  dateFrom: string | null;
+  dateTo: string | null;
+  issuedDates: string[];
+  warnings: Array<{ code: string; sheet: string; row: number | null; field: string }>;
 };
 type DictionaryRow = {
   dictionaryVersionId: string;
@@ -168,6 +187,7 @@ export class CommissionsService {
         "validationState",
         "rowCount",
         "parserVersion",
+        "inspectionReport",
         "uploadedAt",
       ],
       order: [["uploadedAt", "DESC"]],
@@ -180,8 +200,10 @@ export class CommissionsService {
     this.assertWorkbook(file, false);
     const fileId = randomUUID();
     const hash = sha256(file.buffer);
+    const inspection = await this.inspectSourceFile(sourceType, file.originalname.slice(0, 255), file.buffer, hash);
     const stored = await writeCommissionFile(fileId, file.buffer);
     try {
+      const validationState = inspection.rowCount > 0 ? "ready" : "rejected";
       await this.repository.create(CommissionFileModel, {
         fileId,
         tenantId: scope.tenantId,
@@ -190,9 +212,10 @@ export class CommissionsService {
         storageKey: stored.storageKey,
         sha256: hash,
         sizeBytes: stored.sizeBytes,
-        validationState: "ready",
-        rowCount: null,
-        parserVersion: "commission-engine-v1",
+        validationState,
+        rowCount: inspection.rowCount,
+        parserVersion: inspection.parserVersion,
+        inspectionReport: inspection,
         uploadedBy: scope.userId,
         uploadedAt: new Date(),
         deletedAt: null,
@@ -204,7 +227,7 @@ export class CommissionsService {
         resourceType: "commission_file",
         resourceId: fileId,
         outcome: "succeeded",
-        metadata: { sourceType, sizeBytes: file.size },
+        metadata: { sourceType, sizeBytes: file.size, rowCount: inspection.rowCount, rejectedRowCount: inspection.rejectedRowCount },
       });
       return {
         fileId,
@@ -212,12 +235,59 @@ export class CommissionsService {
         fileName: file.originalname,
         sizeBytes: file.size,
         sha256: hash,
-        validationState: "ready",
+        validationState,
+        rowCount: inspection.rowCount,
+        parserVersion: inspection.parserVersion,
+        inspectionReport: inspection,
       };
     } catch (error) {
       await deleteCommissionFile(stored.storageKey).catch(() => undefined);
       throw error;
     }
+  }
+
+  private async inspectSourceFile(
+    sourceType: "CRM" | "ASF" | "WARTA",
+    fileName: string,
+    bytes: Buffer,
+    fileSha256: string,
+  ): Promise<InspectionReport> {
+    let response: { engineVersion: string; inspection: InspectionReport };
+    try {
+      response = await this.engine.execute<{ engineVersion: string; inspection: InspectionReport }>("/internal/v1/inspect", {
+        schemaVersion: 1,
+        requestId: randomUUID(),
+        executionId: randomUUID(),
+        attemptToken: randomUUID(),
+        sourceType,
+        fileName,
+        sha256: fileSha256,
+        contentBase64: bytes.toString("base64"),
+      });
+    } catch (error) {
+      if (error instanceof CommissionEngineClientError && error.httpStatus !== undefined && error.httpStatus >= 400 && error.httpStatus < 500)
+        throw new BadRequestException(error.message);
+      throw error;
+    }
+    const report = response?.inspection;
+    if (!report || report.sourceType !== sourceType || typeof report.parserVersion !== "string" ||
+      !Number.isInteger(report.rowCount) || report.rowCount < 0 || !Number.isInteger(report.rejectedRowCount) ||
+      report.rejectedRowCount < 0 || !Array.isArray(report.warnings) || !Array.isArray(report.issuedDates))
+      throw new Error("COMMISSION_ENGINE_INVALID_INSPECTION");
+    return report;
+  }
+
+  private async ensureInspected(file: CommissionFileModel): Promise<InspectionReport> {
+    const current = file.inspectionReport as InspectionReport | null;
+    if (current?.parserVersion === "commission-engine-v1.1" && Number.isInteger(current.rowCount)) return current;
+    const bytes = await readCommissionFile(file.fileId, file.storageKey);
+    const report = await this.inspectSourceFile(file.sourceType as "CRM" | "ASF" | "WARTA", file.fileName, bytes, file.sha256);
+    file.inspectionReport = report;
+    file.rowCount = report.rowCount;
+    file.parserVersion = report.parserVersion;
+    file.validationState = report.rowCount > 0 ? "ready" : "rejected";
+    await this.repository.save(file);
+    return report;
   }
 
   async deleteFile(scope: Scope, fileId: string) {
@@ -446,12 +516,28 @@ export class CommissionsService {
       cell.rate = body.status === "RATE" ? body.rate! : body.status === "NO_COMMISSION" ? 0 : null;
       cell.changed = true;
       const ruleId = cell.rule_id as string | null | undefined;
+      const existingRule = ruleId && Object.hasOwn(rules, ruleId) ? rules[ruleId] : null;
       if (ruleId && Object.hasOwn(rules, ruleId)) delete rules[ruleId];
       if (cell.rate !== null) {
         const nextRuleId = (cell.rule_id as string | null | undefined) ?? `CLIENT_${String(entry.id).replace(/-/g, "_")}_${body.agent.toUpperCase()}`;
         if (!validRuleId(nextRuleId)) throw new ConflictException("COMMISSION_DICTIONARY_SNAPSHOT_INVALID");
         cell.rule_id = nextRuleId;
+        const priorRule = existingRule ?? rules[nextRuleId];
+        const entryRuleMetadata = entry.rule_metadata && typeof entry.rule_metadata === "object" && !Array.isArray(entry.rule_metadata)
+          ? entry.rule_metadata as Record<string, unknown>
+          : {};
         rules[nextRuleId] = {
+          insurer: entry.tu,
+          risk: entry.risk,
+          profile: entryRuleMetadata.profile ?? null,
+          risk_code: entryRuleMetadata.risk_code ?? null,
+          effective_from: entryRuleMetadata.effective_from ?? null,
+          effective_to: entryRuleMetadata.effective_to ?? null,
+          date_basis: entryRuleMetadata.date_basis ?? "CRM_ISSUE_DATE",
+          validity_status: entryRuleMetadata.validity_status ?? "UNKNOWN",
+          confidence: entryRuleMetadata.confidence ?? "LEGACY",
+          priority: entryRuleMetadata.priority ?? 0,
+          ...(priorRule && typeof priorRule === "object" && !Array.isArray(priorRule) ? priorRule as Record<string, unknown> : {}),
           rate: cell.rate,
           label: entry.risk,
           source: entry.source,
@@ -460,6 +546,7 @@ export class CommissionsService {
           source_value: String(cell.raw ?? cell.rate),
           number_format: cell.number_format,
           owner: body.agent,
+          ofwca: body.agent,
           entry_id: entry.id,
           variant: entry.variant,
           status: cell.status,
@@ -499,6 +586,12 @@ export class CommissionsService {
       });
       if (!row) throw new NotFoundException("COMMISSION_DRAFT_NOT_FOUND");
       if (row.revision !== revision) throw new ConflictException("COMMISSION_DICTIONARY_REVISION_CONFLICT");
+      try {
+        const bytes = decryptStoredArtifactBytes(row.dictionaryVersionId, row.snapshotCiphertext).bytes;
+        validateCommissionDictionarySnapshotV1(JSON.parse(bytes.toString("utf8")));
+      } catch {
+        throw new ConflictException("COMMISSION_DICTIONARY_SNAPSHOT_INVALID");
+      }
       await this.repository.update(
         CommissionDictionaryVersionModel,
         { isActive: false, status: "archived" },
@@ -534,6 +627,12 @@ export class CommissionsService {
         lock: transaction.LOCK.UPDATE,
       });
       if (!target) throw new NotFoundException("COMMISSION_ARCHIVED_DICTIONARY_NOT_FOUND");
+      try {
+        const bytes = decryptStoredArtifactBytes(target.dictionaryVersionId, target.snapshotCiphertext).bytes;
+        validateCommissionDictionarySnapshotV1(JSON.parse(bytes.toString("utf8")));
+      } catch {
+        throw new ConflictException("COMMISSION_DICTIONARY_SNAPSHOT_INVALID");
+      }
       await this.repository.update(
         CommissionDictionaryVersionModel,
         { isActive: false, status: "archived" },
@@ -578,19 +677,30 @@ export class CommissionsService {
       throw new BadRequestException("INVALID_COMMISSION_RUN");
     const active = await this.activeDictionaryRow(scope.tenantId);
     if (!active) throw new ConflictException("COMMISSION_DICTIONARY_REQUIRED");
-    const files = (await this.repository.findAll(CommissionFileModel, {
-      where: { tenantId: scope.tenantId, fileId: input.fileIds, deletedAt: null, validationState: "ready" },
-      raw: true,
-    })) as unknown as FileRow[];
+    const files = await this.repository.findAll(CommissionFileModel, {
+      where: { tenantId: scope.tenantId, fileId: input.fileIds, deletedAt: null },
+    });
+    if (files.length !== new Set(input.fileIds).size) throw new BadRequestException("COMMISSION_INPUT_FILES_INCOMPLETE");
+    if (files.some((file) => !["CRM", "ASF", "WARTA"].includes(file.sourceType)))
+      throw new BadRequestException("COMMISSION_INPUT_FILES_INCOMPLETE");
+    const inspections = new Map<string, InspectionReport>();
+    for (const file of files) inspections.set(file.fileId, await this.ensureInspected(file));
+    if (files.some((file) => file.validationState !== "ready"))
+      throw new BadRequestException("COMMISSION_INPUT_FILES_INVALID");
+    const crmFiles = files.filter((file) => file.sourceType === "CRM");
+    const hasInPeriodCrmPolicy = crmFiles.some((file) =>
+      (inspections.get(file.fileId)?.issuedDates ?? []).some((issued) => issued >= input.start && issued <= input.end),
+    );
+    if (!hasInPeriodCrmPolicy) throw new BadRequestException("NO_CRM_POLICIES_IN_PERIOD");
+    const fileRows = files as unknown as FileRow[];
     if (
-      files.length !== new Set(input.fileIds).size ||
-      !files.some((file) => file.sourceType === "CRM") ||
-      !files.some((file) => file.sourceType === "ASF" || file.sourceType === "WARTA")
+      !fileRows.some((file) => file.sourceType === "CRM") ||
+      !fileRows.some((file) => file.sourceType === "ASF" || file.sourceType === "WARTA")
     )
       throw new BadRequestException("COMMISSION_INPUT_FILES_INCOMPLETE");
     const uniqueFiles = [
       ...new Map(
-        files
+        fileRows
           .sort((a, b) => a.uploadedAt.getTime() - b.uploadedAt.getTime())
           .map((file) => [`${file.sourceType}:${file.sha256}`, file]),
       ).values(),
@@ -642,6 +752,7 @@ export class CommissionsService {
             counters: {},
             activeAttemptToken: attemptToken,
             executionLeaseUntil: null,
+            executionAttemptCount: 0,
             errorCode: null,
             createdAt: now,
             startedAt: null,
@@ -733,12 +844,12 @@ export class CommissionsService {
       where: { tenantId: scope.tenantId, runId },
     });
     const result = snapshot
-      ? (JSON.parse(decryptStoredArtifactBytes(runId, snapshot.snapshotCiphertext).bytes.toString("utf8")) as Record<
-          string,
-          unknown
-        >)
+      ? validateCommissionEngineResultV1(JSON.parse(decryptStoredArtifactBytes(runId, snapshot.snapshotCiphertext).bytes.toString("utf8")))
       : null;
-    if (result) validateCommissionEngineResultV1(result);
+    const findings = result ? commissionReviewFindings(result) : [];
+    const reviews = new Map(findings.length
+      ? (await this.repository.listFindingReviews(scope.tenantId, runId)).map((entry) => [entry.findingKey, entry] as const)
+      : []);
     return {
       run: {
         runId: run.runId,
@@ -754,11 +865,68 @@ export class CommissionsService {
         dictionaryVersionId: run.dictionaryVersionId,
       },
       result,
+      reviewFindings: findings.map(({ findingKey, row }) => {
+        const review = reviews.get(findingKey);
+        return { row, findingKey, status: review?.decisionCode === reviewDecisions.reviewed ? "reviewed" : "open",
+          revision: review?.resolutionId ?? null };
+      }),
     };
   }
 
+  async reviewFinding(scope: Scope, runId: string, findingKey: string, input: unknown): Promise<CommissionReviewState> {
+    if (!commissionRunIdPattern.test(runId) || !reviewKeyPattern.test(findingKey) ||
+        typeof input !== "object" || input === null || Array.isArray(input)) {
+      throw new BadRequestException("INVALID_COMMISSION_FINDING_REVIEW");
+    }
+    const { status, expectedRevision } = input as Record<string, unknown>;
+    if (Object.keys(input).length !== 2 || !Object.hasOwn(input, "status") || !Object.hasOwn(input, "expectedRevision") ||
+        (status !== "open" && status !== "reviewed") ||
+        (expectedRevision !== null && (typeof expectedRevision !== "string" || !commissionRunIdPattern.test(expectedRevision)))) {
+      throw new BadRequestException("INVALID_COMMISSION_FINDING_REVIEW");
+    }
+
+    return this.repository.transaction(async (transaction) => {
+      const run = await this.repository.findOne(CommissionRunModel, {
+        where: { tenantId: scope.tenantId, runId }, transaction, lock: transaction.LOCK.UPDATE,
+      });
+      if (!run) throw new NotFoundException("COMMISSION_RUN_NOT_FOUND");
+      if (!["completed", "completed_with_findings"].includes(run.status)) throw new ConflictException("COMMISSION_RESULT_NOT_READY");
+      const snapshot = await this.repository.findOne(CommissionRunSnapshotModel, {
+        where: { tenantId: scope.tenantId, runId }, transaction,
+      });
+      if (!snapshot) throw new ConflictException("COMMISSION_RESULT_NOT_READY");
+      const result = validateCommissionEngineResultV1(JSON.parse(decryptStoredArtifactBytes(runId, snapshot.snapshotCiphertext).bytes.toString("utf8")));
+      if (!commissionReviewFindings(result).some((finding) => finding.findingKey === findingKey)) {
+        throw new NotFoundException("COMMISSION_FINDING_NOT_FOUND");
+      }
+      const [previous] = await this.repository.listFindingReviews(scope.tenantId, runId, transaction, findingKey);
+      const currentStatus = previous?.decisionCode === reviewDecisions.reviewed ? "reviewed" : "open";
+      const revision = previous?.resolutionId ?? null;
+      if (status === currentStatus) return { findingKey, status, revision };
+      if (revision !== expectedRevision) throw new ConflictException("COMMISSION_FINDING_REVIEW_CHANGED");
+
+      const resolutionId = randomUUID();
+      const decisionCode = reviewDecisions[status];
+      const createdAt = new Date(Math.max(Date.now(), previous ? previous.createdAt.getTime() + 1 : 0));
+      await this.repository.create(CommissionResolutionModel, {
+        resolutionId, tenantId: scope.tenantId, runId, findingKey, decisionCode,
+        noteCiphertext: null, actorUserId: scope.userId, createdAt,
+      }, { transaction });
+      await this.audit.record({
+        tenantId: scope.tenantId,
+        actorUserId: scope.userId,
+        action: "commission.resolution.created",
+        resourceType: "commission_run",
+        resourceId: runId,
+        outcome: "succeeded",
+        metadata: { findingKey, decisionCode },
+      }, transaction);
+      return { findingKey, status, revision: resolutionId };
+    });
+  }
+
   async createExport(scope: Scope, runId: string) {
-    const { result, run } = await this.getRun(scope, runId);
+    const { result, run, reviewFindings } = await this.getRun(scope, runId);
     if (!result || !["completed", "completed_with_findings"].includes(run.status))
       throw new ConflictException("COMMISSION_RESULT_NOT_READY");
     const exportId = randomUUID();
@@ -767,7 +935,7 @@ export class CommissionsService {
       requestId: randomUUID(),
       executionId: exportId,
       attemptToken: randomUUID(),
-      result,
+      result: { ...result, review_findings: reviewFindings },
     });
     const bytes = Buffer.from(response.workbookBase64, "base64");
     if (!bytes.length || bytes.length > 64 * 1024 * 1024 || sha256(bytes) !== response.sha256)
@@ -893,6 +1061,7 @@ export class CommissionsService {
 
   async addResolution(scope: Scope, runId: string, body: { findingKey: string; decisionCode: string; note?: string }) {
     if (
+      typeof body?.findingKey !== "string" || body.findingKey.startsWith("review:") ||
       !/^[A-Za-z0-9:_-]{1,160}$/.test(body.findingKey) ||
       !/^[A-Za-z0-9_-]{1,40}$/.test(body.decisionCode) ||
       (body.note?.length ?? 0) > 2000

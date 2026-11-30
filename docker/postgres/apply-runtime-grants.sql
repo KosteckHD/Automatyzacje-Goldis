@@ -86,6 +86,15 @@ GRANT SELECT ON TABLE commission_agents, commission_files, commission_dictionary
   commission_runs, commission_run_files, commission_dispatches TO goldis_commission;
 GRANT UPDATE ON TABLE commission_runs, commission_dispatches TO goldis_commission;
 GRANT SELECT, INSERT, UPDATE ON TABLE commission_run_snapshots TO goldis_commission;
+-- The commission worker revalidates the run owner's current account, membership,
+-- tool state and execute grant. Column-level reads and immutable lock markers let
+-- it serialize against revocation without exposing unrelated identity data.
+GRANT SELECT (user_id, status), UPDATE (enrichment_worker_lock_capability) ON TABLE users TO goldis_commission;
+GRANT SELECT (tenant_id, user_id, role, status), UPDATE (commission_worker_lock_capability)
+  ON TABLE tenant_memberships TO goldis_commission;
+GRANT SELECT (tool_id, status), UPDATE (commission_worker_lock_capability) ON TABLE tools TO goldis_commission;
+GRANT SELECT (tenant_id, tool_id, user_id, can_execute), UPDATE (commission_worker_lock_capability)
+  ON TABLE tool_grants TO goldis_commission;
 
 -- Audit INSERT evaluates this pure JSON validator in a CHECK constraint.
 -- Trigger functions and other application functions remain non-executable.

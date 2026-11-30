@@ -30,6 +30,26 @@ module.exports = async function commissionDatabaseSmoke(seed) {
     { type: QueryTypes.SELECT },
   );
   if (leaseColumn.length !== 1 || leaseIndex.length !== 1) throw new Error("COMMISSION_EXECUTION_LEASE_SCHEMA_MISSING");
+  const attemptColumn = await sequelize.query(
+    `SELECT column_name FROM information_schema.columns
+      WHERE table_schema='public' AND table_name='commission_runs' AND column_name='execution_attempt_count'`,
+    { type: QueryTypes.SELECT },
+  );
+  if (attemptColumn.length !== 1) throw new Error("COMMISSION_RETRY_BUDGET_SCHEMA_MISSING");
+  const inspectionColumn = await sequelize.query(
+    `SELECT column_name FROM information_schema.columns
+      WHERE table_schema='public' AND table_name='commission_files' AND column_name='inspection_report'`,
+    { type: QueryTypes.SELECT },
+  );
+  if (inspectionColumn.length !== 1) throw new Error("COMMISSION_FILE_INSPECTION_SCHEMA_MISSING");
+
+  const authorizationLockColumns = await sequelize.query(
+    `SELECT table_name, column_name FROM information_schema.columns
+      WHERE table_schema='public' AND column_name='commission_worker_lock_capability'
+        AND table_name = ANY($1)`,
+    { bind: [["tenant_memberships", "tools", "tool_grants"]], type: QueryTypes.SELECT },
+  );
+  if (authorizationLockColumns.length !== 3) throw new Error("COMMISSION_AUTHORIZATION_LOCK_SCHEMA_MISSING");
 
   const agents = await sequelize.query(
     "SELECT agent_key FROM commission_agents WHERE tenant_id = $1 AND is_active = true ORDER BY agent_key",
@@ -269,7 +289,8 @@ async function verifyExecutionLifecycle(sequelize, seed) {
 
   async function readRun(runId) {
     const rows = await sequelize.query(
-      `SELECT status, active_attempt_token, execution_lease_until, result_sha256
+      `SELECT status, active_attempt_token, execution_lease_until, result_sha256,
+              execution_attempt_count, error_code
          FROM commission_runs WHERE tenant_id=$1 AND run_id=$2`,
       { bind: [tenantId, runId], type: QueryTypes.SELECT },
     );
@@ -302,13 +323,21 @@ async function verifyExecutionLifecycle(sequelize, seed) {
   if (!firstClaim || claims.filter((claim) => claim === null).length !== 1) {
     throw new Error("COMMISSION_PARALLEL_CLAIM_RESULT_INVALID");
   }
-  await sequelize.query(
-    "UPDATE commission_runs SET execution_lease_until=now()-interval '1 second' WHERE tenant_id=$1 AND run_id=$2",
-    { bind: [tenantId, parallel.runId] },
+  const expiredLeaseRows = await sequelize.query(
+    `UPDATE commission_runs SET execution_lease_until=now()-interval '1 second'
+      WHERE tenant_id=$1 AND run_id=$2 RETURNING execution_lease_until < now() AS expired`,
+    { bind: [tenantId, parallel.runId], type: QueryTypes.SELECT },
   );
+  if (expiredLeaseRows.length !== 1 || expiredLeaseRows[0].expired !== true) {
+    throw new Error("COMMISSION_SMOKE_LEASE_EXPIRY_UPDATE_FAILED");
+  }
   const recovered = await claimRunExecution(parallel.dispatchId);
   if (!recovered || recovered.active_attempt_token === firstClaim.active_attempt_token) {
     throw new Error("COMMISSION_EXPIRED_LEASE_RECOVERY_FAILED");
+  }
+  if (firstClaim.execution_attempt_count !== 1 || recovered.execution_attempt_count !== 2
+      || (await readRun(parallel.runId)).execution_attempt_count !== 2) {
+    throw new Error("COMMISSION_EXECUTION_ATTEMPT_COUNTER_INVALID");
   }
   await markFailure(firstClaim, parallel.dispatchId, new Error("STALE_WORKER_FAILURE"), true);
   const staleResult = await commitRunResult(
@@ -362,6 +391,45 @@ async function verifyExecutionLifecycle(sequelize, seed) {
     throw new Error("COMMISSION_TERMINAL_RUN_WAS_OVERWRITTEN");
   }
 
+  const retry = await addRun();
+  for (const expectedAttempt of [1, 2]) {
+    const retryClaim = await claimRunExecution(retry.dispatchId);
+    if (!retryClaim || retryClaim.execution_attempt_count !== expectedAttempt) {
+      throw new Error("COMMISSION_RETRY_ATTEMPT_NOT_CLAIMED");
+    }
+    let retryRequested = false;
+    try {
+      await markFailure(retryClaim, retry.dispatchId, new Error("ENGINE_TIMEOUT"), false);
+    } catch (error) {
+      retryRequested = error instanceof Error && error.message === "ENGINE_TIMEOUT";
+    }
+    if (!retryRequested || (await readRun(retry.runId)).status !== "queued") {
+      throw new Error("COMMISSION_TRANSIENT_FAILURE_NOT_REQUEUED");
+    }
+  }
+  const lastRetryClaim = await claimRunExecution(retry.dispatchId);
+  if (!lastRetryClaim || lastRetryClaim.execution_attempt_count !== 3) {
+    throw new Error("COMMISSION_FINAL_RETRY_NOT_CLAIMED");
+  }
+  await markFailure(lastRetryClaim, retry.dispatchId, new Error("ENGINE_TIMEOUT"), true);
+  const exhausted = await readRun(retry.runId);
+  if (exhausted.status !== "failed" || exhausted.error_code !== "ENGINE_TIMEOUT"
+      || exhausted.execution_attempt_count !== 3 || (await readDispatch(retry.dispatchId)).status !== "failed"
+      || await auditCount(retry.runId, "commission.run.failed") !== 1
+      || await claimRunExecution(retry.dispatchId) !== null) {
+    throw new Error("COMMISSION_RETRY_BUDGET_NOT_ENFORCED");
+  }
+
+  const invalidInput = await addRun();
+  const invalidInputClaim = await claimRunExecution(invalidInput.dispatchId);
+  if (!invalidInputClaim) throw new Error("COMMISSION_INPUT_FAILURE_CLAIM_FAILED");
+  await markFailure(invalidInputClaim, invalidInput.dispatchId, new Error("NO_CRM_POLICIES_IN_PERIOD"), true);
+  const rejected = await readRun(invalidInput.runId);
+  if (rejected.status !== "failed" || rejected.error_code !== "NO_CRM_POLICIES_IN_PERIOD"
+      || rejected.execution_attempt_count !== 1 || (await readDispatch(invalidInput.dispatchId)).status !== "failed") {
+    throw new Error("COMMISSION_INPUT_FAILURE_RETRIED");
+  }
+
   const cancel = await addRun();
   const cancelClaim = await claimRunExecution(cancel.dispatchId);
   if (!cancelClaim) throw new Error("COMMISSION_CANCEL_CLAIM_FAILED");
@@ -382,11 +450,11 @@ async function verifyExecutionLifecycle(sequelize, seed) {
       || await auditCount(cancel.runId, "commission.run.cancelled") !== 1) {
     throw new Error("COMMISSION_CANCEL_PUBLICATION_RACE_FAILED");
   }
-  await verifyBullOutbox({ sequelize, seed, addRun, readRun, readDispatch, claimRunExecution, publishOutbox });
-  console.log("COMMISSION_EXECUTION_LIFECYCLE_PASS concurrentClaims=exclusive recovery=fenced publication=atomic cancel=atomic replay=blocked bullRedelivery=exclusive");
+  await verifyBullOutbox({ sequelize, seed, addRun, readRun, readDispatch, auditCount, claimRunExecution, publishOutbox });
+  console.log("COMMISSION_EXECUTION_LIFECYCLE_PASS concurrentClaims=exclusive recovery=fenced persistentAttempts=bounded transientRetry=3 permanentFailure=1 publication=atomic cancel=atomic replay=blocked");
 }
 
-async function verifyBullOutbox({ sequelize, seed, addRun, readRun, readDispatch, claimRunExecution, publishOutbox }) {
+async function verifyBullOutbox({ sequelize, seed, addRun, readRun, readDispatch, auditCount, claimRunExecution, publishOutbox }) {
   const redisUrl = process.env.REDIS_URL;
   if (process.env.GOLDIS_TEST_REDIS_DISPOSABLE !== "1" || !redisUrl) throw new Error("COMMISSION_SMOKE_DISPOSABLE_REDIS_REQUIRED");
   const { Queue, Worker } = require("bullmq");
@@ -463,6 +531,31 @@ async function verifyBullOutbox({ sequelize, seed, addRun, readRun, readDispatch
     const state = await readRun(run.runId);
     if (claimWinners !== 1 || state.status !== "running" || !state.active_attempt_token) {
       throw new Error("COMMISSION_BULL_REDELIVERY_NOT_FENCED");
+    }
+
+    const publicationBudget = await addRun("pending");
+    const unavailableQueue = { async add() { throw new Error("SYNTHETIC_QUEUE_UNAVAILABLE"); } };
+    for (let attempt = 1; attempt <= 10; attempt += 1) {
+      await sequelize.query(
+        "UPDATE commission_dispatches SET next_attempt_at=now() WHERE tenant_id=$1 AND dispatch_id=$2",
+        { bind: [seed.goldisTenantId, publicationBudget.dispatchId] },
+      );
+      await publishOutbox(unavailableQueue);
+      const [counter] = await sequelize.query(
+        "SELECT attempt_count FROM commission_dispatches WHERE tenant_id=$1 AND dispatch_id=$2",
+        { bind: [seed.goldisTenantId, publicationBudget.dispatchId], type: QueryTypes.SELECT },
+      );
+      if (Number(counter.attempt_count) !== attempt) throw new Error("COMMISSION_PUBLICATION_ATTEMPT_COUNTER_INVALID");
+      if (attempt < 10 && ((await readRun(publicationBudget.runId)).status !== "queued"
+          || (await readDispatch(publicationBudget.dispatchId)).status !== "pending")) {
+        throw new Error("COMMISSION_PUBLICATION_FAILURE_RETRIED_INCORRECTLY");
+      }
+    }
+    const publicationFailed = await readRun(publicationBudget.runId);
+    if (publicationFailed.status !== "failed" || publicationFailed.error_code !== "QUEUE_PUBLISH_RETRY_LIMIT"
+        || (await readDispatch(publicationBudget.dispatchId)).status !== "failed"
+        || await auditCount(publicationBudget.runId, "commission.run.failed") !== 1) {
+      throw new Error("COMMISSION_PUBLICATION_RETRY_BUDGET_NOT_ENFORCED");
     }
   } finally {
     await firstWorker?.close(true).catch(() => undefined);

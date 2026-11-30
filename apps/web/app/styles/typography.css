@@ -84,7 +84,8 @@ body {
 
 .oc-automation :is(.oc-automation-heading h1, .oc-step-panel-heading h2),
 .lead-app-shell .workspace :is(.sectionHeading h2, .tableScroll th, .tableScroll td),
-.legacy-platform-frame .admin-main :is(.admin-button, .admin-quiet, .admin-filter-inline select) {
+.legacy-platform-frame .admin-main :is(.admin-button, .admin-quiet, .admin-filter-inline select),
+.account-content :is(.admin-button, .admin-quiet) {
   font-family: var(--font-body), Arial, sans-serif;
 }
 

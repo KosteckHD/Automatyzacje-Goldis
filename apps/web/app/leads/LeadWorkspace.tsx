@@ -1,10 +1,9 @@
 "use client";
 import Link from "next/link";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { redirect, usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import LeadAllocationPanel from "./LeadAllocationPanel";
-import LeadSidebar from "./LeadSidebar";
-import GoldToolbar from "../gold-toolbar";
+import { usePlatformSession } from "../platform-route-frame";
 import { buildLeadExportHref, buildLeadListHref, parseLeadViewQuery, sanitizeLeadReturnTo, serializeLeadViewQuery, type ContactStatus, type LeadViewQuery } from "./lead-query";
 import { readLeadViewMemory, writeLeadViewMemory } from "./lead-view-memory";
 import { sanitizeAppReturnTo } from "../lib/return-to";
@@ -12,9 +11,9 @@ import SessionRequired from "../../components/ui/SessionRequired";
 import "./leads.css";
 import "./platform-pages.css";
 
-type Role = "admin" | "manager" | "operator" | "reviewer" | "auditor";
 type Contact = { type: "mobile" | "phone" | "email"; value: string; sourceRowId: string | null };
 type SourceRow = { rowNumber: number; companyName: string; decisionMakerName: string | null; nip: string; regon: string; address: string; postalCode: string; city: string; mobile: string; phone: string; email: string };
+type DatedRun = { runId: string; referenceDate: string };
 type Lead = {
   id: string; resultSetId: string; automationId: string; operationId: string; sourceImportId: string | null; sourceImportDeleted: boolean;
   sourceRowIds?: string[]; createdAt: string; referenceDate: string; company: string; nip: string | null; regon: string | null;
@@ -22,7 +21,8 @@ type Lead = {
   resultStatus: string; contactStatus: ContactStatus; contactStatusVersion: number; assignmentVersion: number;
   canReleaseAssignment: boolean; contactStatusUpdatedAt: string | null;
   assignedToUserId: string | null; assignedTo: string | null; assignedByUserId: string | null; assignedAt: string | null;
-  runCount: number; policyCount: number; runs: string[]; snapshots: { runId: string; referenceDate: string; policyCount: number }[];
+  runCount: number; policyCount: number; runs: string[]; snapshots: (DatedRun & { policyCount: number })[];
+  vehicleResults?: DatedRun[];
   canEditContactStatus: boolean; sourceRows?: SourceRow[];
 };
 type Vehicle = {
@@ -35,7 +35,7 @@ type Vehicle = {
   coverageFrom: string | null;
   coverageTo: string | null;
 };
-type VehicleLoad = { status: "loading" | "ready" | "error"; items: Vehicle[]; message?: string };
+type VehicleResult = { items: Vehicle[] } | { error: string };
 type Recipient = { userId: string; name: string; role: string };
 type Summary = { scopeTotal: number; matchingTotal: number; byContactStatus: Record<ContactStatus, number>; checkedAt: string };
 type ListData = { key: string; items: Lead[]; nextCursor: string | null; previousCursor: string | null; summary: Summary };
@@ -84,40 +84,111 @@ function LeadMobileCard({ lead, detailHref, busy, onStatusChange }: { lead: Lead
   </article>;
 }
 
+function LeadVehicleResults({ leadId, datedRuns, onUnauthorized }: { leadId: string; datedRuns: DatedRun[]; onUnauthorized: () => void }) {
+  const [selectedRunId, setSelectedRunId] = useState("");
+  const [results, setResults] = useState<Partial<Record<string, VehicleResult>>>({});
+  const orderedRuns = [...datedRuns].sort((a, b) => b.referenceDate.localeCompare(a.referenceDate) || a.runId.localeCompare(b.runId));
+  const selectedRun = orderedRuns.find((run) => run.runId === selectedRunId) ?? orderedRuns[0];
+  const runId = selectedRun?.runId;
+  const result = runId ? results[runId] : undefined;
+
+  useEffect(() => {
+    if (!runId || result) return;
+    const controller = new AbortController();
+    async function load(snapshotRunId: string) {
+      try {
+        const response = await fetch(`/api/leads/${encodeURIComponent(leadId)}/snapshots/${encodeURIComponent(snapshotRunId)}/vehicles`, {
+          credentials: "same-origin", cache: "no-store", signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        if (response.status === 401) { onUnauthorized(); return; }
+        if (!response.ok) throw await readApiError(response);
+        const payload = await response.json() as { items: Vehicle[] };
+        if (!Array.isArray(payload.items)) throw new Error("Nie udało się pobrać pojazdów.");
+        if (!controller.signal.aborted) setResults((current) => ({ ...current, [snapshotRunId]: { items: payload.items } }));
+      } catch (cause) {
+        if (!controller.signal.aborted) {
+          const error = cause instanceof Error ? cause.message : "Nie udało się pobrać pojazdów.";
+          setResults((current) => ({ ...current, [snapshotRunId]: { error } }));
+        }
+      }
+    }
+    void load(runId);
+    return () => controller.abort();
+  }, [leadId, runId, result, onUnauthorized]);
+
+  return <section className="lead-panel lead-vehicles-panel" aria-labelledby="lead-vehicles-heading">
+    <div className="lead-section-heading"><div>
+      <h2 id="lead-vehicles-heading">Pojazdy w wynikach tego importu</h2>
+      <p>Lista obejmuje pojazdy, których OC kończy się w wybranym dniu lub później.</p>
+    </div></div>
+    {selectedRun ? <>
+      <div className="lead-vehicle-toolbar">
+        {orderedRuns.length > 1 ? <label className="lead-field-label lead-vehicle-date">
+          Wybierz datę wyniku
+          <select value={selectedRun.runId} onChange={(event) => setSelectedRunId(event.target.value)}>
+            {orderedRuns.map((run, index) => {
+              const sameDate = run.referenceDate === orderedRuns[index - 1]?.referenceDate || run.referenceDate === orderedRuns[index + 1]?.referenceDate;
+              return <option key={run.runId} value={run.runId}>
+                {run.referenceDate}{sameDate ? ` · zadanie ${run.runId.slice(0, 8)}` : ""}
+              </option>;
+            })}
+          </select>
+        </label> : <p className="lead-vehicle-feedback">Wynik z <strong>{selectedRun.referenceDate}</strong></p>}
+        {result && "items" in result && <p className="lead-vehicle-feedback" role="status">Pozycje OC: <strong>{result.items.length}</strong></p>}
+      </div>
+      {!result ? <p className="lead-vehicle-feedback" role="status">Wczytuję pojazdy…</p> : "error" in result ? (
+        <div className="lead-vehicle-error">
+          <p className="lead-vehicle-feedback" role="alert">{result.error}</p>
+          <button className="lead-secondary" type="button" onClick={() => setResults((current) => ({ ...current, [selectedRun.runId]: undefined }))}>Spróbuj ponownie</button>
+        </div>
+      ) : result.items.length ? (
+        <ul className="lead-vehicle-list" aria-label={`Pojazdy z wyniku ${selectedRun.referenceDate}`}>
+          {result.items.map((vehicle) => <li className="lead-vehicle-item" key={vehicle.sourceOrdinal}>
+            <div><span>Nr rejestracyjny</span><strong>{vehicle.registration || "Brak w danych"}</strong></div>
+            <div><span>Marka i model</span><strong>{[vehicle.make, vehicle.model].filter(Boolean).join(" ") || "Brak w danych"}</strong></div>
+            <div><span>Grupa pojazdu</span><strong>{vehicle.group || "—"}</strong></div>
+            <div><span>Ubezpieczyciel</span><strong>{vehicle.insurer || "—"}</strong></div>
+            <div><span>Okres ochrony</span><strong>{[vehicle.coverageFrom, vehicle.coverageTo].filter(Boolean).join(" – ") || "—"}</strong></div>
+          </li>)}
+        </ul>
+      ) : <p className="lead-vehicle-feedback">Brak pojazdów spełniających kryterium daty zakończenia OC.</p>}
+    </> : <p className="lead-vehicle-feedback">Nie znaleziono wyników pojazdów dla tej firmy.</p>}
+  </section>;
+}
+
 export default function LeadWorkspace({ mode, leadId }: Props) {
   const pathname = usePathname();
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { session, sessionError, retrySession, expireSession } = usePlatformSession();
+  const role = session?.role;
+  const authenticated = Boolean(session);
+  const csrfToken = session?.csrfToken ?? "";
+  const actorKey = session?.tenantId && session.userId ? session.tenantId + ":" + session.userId : "";
+  const access = session?.tools?.find((tool) => tool.toolId === "oc-policy-verification");
+  const canDownloadResults = access?.canDownloadResults === true;
+  const canExecute = access?.canExecute === true;
   const rawSearchParams = searchParams.toString();
   const isMine = mode === "mine" || mode === "detail" && pathname.startsWith("/my-results/");
   const parsedView = useMemo(() => {
     try { return { query: parseLeadViewQuery(rawSearchParams, isMine ? "mine" : "pool"), error: "" }; }
-    catch (cause) { return { query: { scope: isMine ? "mine" as const : "pool" as const, search: "", contactStatus: "" as const, resultSetId: null, cursor: null, direction: "next" as const }, error: cause instanceof Error ? cause.message : "Nieprawidłowy adres listy firm." }; }
+    catch (cause) { return { query: { scope: isMine ? "mine" as const : "pool" as const, search: "", contactStatus: "" as const, phoneFilter: "" as const, resultSetId: null, cursor: null, direction: "next" as const }, error: cause instanceof Error ? cause.message : "Nieprawidłowy adres listy firm." }; }
   }, [rawSearchParams, isMine]);
   const viewQuery = parsedView.query;
   const listUrl = buildLeadListHref(isMine ? "/my-results" : "/results/oc-policy-verification", viewQuery);
-  const detailFromMine = mode === "detail" && pathname.startsWith("/my-results/");
+  const detailFromMine = mode === "detail" && (role === "operator" || pathname.startsWith("/my-results/"));
   const safeReturn = mode === "detail" ? sanitizeLeadReturnTo(searchParams.get("returnTo")) : null;
   const defaultReturn = detailFromMine ? "/my-results" : "/results/oc-policy-verification";
-  const returnTo = safeReturn ?? defaultReturn;
+  const returnTo = safeReturn && (role !== "operator" || safeReturn.startsWith("/my-results?")) ? safeReturn : defaultReturn;
   const queueQuery = useMemo(() => {
     try { return parseLeadViewQuery(new URL(returnTo, "https://goldis.invalid").search, detailFromMine ? "mine" : "pool"); }
-    catch { return { scope: detailFromMine ? "mine" as const : "pool" as const, search: "", contactStatus: "" as const, resultSetId: null, cursor: null, direction: "next" as const }; }
+    catch { return { scope: detailFromMine ? "mine" as const : "pool" as const, search: "", contactStatus: "" as const, phoneFilter: "" as const, resultSetId: null, cursor: null, direction: "next" as const }; }
   }, [returnTo, detailFromMine]);
 
-  const [role, setRole] = useState<Role | null>(null);
-  const [csrfToken, setCsrfToken] = useState("");
-  const [authenticated, setAuthenticated] = useState<boolean | null>(null);
-  const [sessionError, setSessionError] = useState("");
-  const [sessionRetry, setSessionRetry] = useState(0);
-  const [sidebarExpanded, setSidebarExpanded] = useState(true);
   const [itemsData, setItemsData] = useState<ListData | null>(null);
   const [lead, setLead] = useState<Lead | null>(null);
-  const [vehicleLoads, setVehicleLoads] = useState<Record<string, VehicleLoad>>({});
   const [recipients, setRecipients] = useState<Recipient[]>([]);
-  const [actorKey, setActorKey] = useState("");
-  const [canDownloadResults, setCanDownloadResults] = useState(false);
-  const [canExecute, setCanExecute] = useState(false);
   const [searchDraft, setSearchDraft] = useState(viewQuery.search);
   const [loading, setLoading] = useState(true);
   const [refreshVersion, setRefreshVersion] = useState(0);
@@ -129,32 +200,22 @@ export default function LeadWorkspace({ mode, leadId }: Props) {
   const [queue, setQueue] = useState<{ previousLeadId: string | null; nextLeadId: string | null } | null>(null);
   const [releaseConfirmation, setReleaseConfirmation] = useState(false);
   const restoredKey = useRef("");
-  const vehicleRequests = useRef(new Set<string>());
   const canAssign = role !== null && role !== "auditor";
   const listData = itemsData?.key === listUrl ? itemsData : null;
   const items = listData?.items ?? [];
-  const markUnauthorized = useCallback(() => setAuthenticated(false), []);
-
   useEffect(() => {
-    let active = true;
-    setSessionError("");
-    fetch("/api/auth/me", { credentials: "same-origin", cache: "no-store" }).then(async (response) => {
-      if (!active) return;
-      if (response.status === 401) { setAuthenticated(false); setLoading(false); return; }
-      if (!response.ok) { setSessionError("Nie udało się sprawdzić sesji. Połączenie nie oznacza wylogowania."); setLoading(false); return; }
-      const session = await response.json() as { role?: Role; csrfToken?: string; tenantId?: string; userId?: string; tools?: Array<{ toolId: string; canExecute?: boolean; canDownloadResults?: boolean }> };
-      if (!active) return;
-      setAuthenticated(true); setRole(session.role ?? null); setCsrfToken(session.csrfToken ?? "");
-      if (session.tenantId && session.userId) setActorKey(session.tenantId + ":" + session.userId);
-      const access = session.tools?.find((tool) => tool.toolId === "oc-policy-verification");
-      setCanDownloadResults(access?.canDownloadResults === true); setCanExecute(access?.canExecute === true);
-      if (mode !== "detail" && session.role && session.role !== "auditor") {
-        const response = await fetch("/api/leads/recipients", { credentials: "same-origin", cache: "no-store" });
-        if (response.ok && active) { const payload = await response.json() as { items?: Recipient[] }; setRecipients(Array.isArray(payload.items) ? payload.items : []); }
-      }
-    }).catch(() => { if (active) { setSessionError("Nie udało się połączyć, aby sprawdzić sesję. Spróbuj ponownie."); setLoading(false); } });
-    return () => { active = false; };
-  }, [sessionRetry, mode]);
+    if (!role || role === "auditor" || mode === "detail" || (mode === "pool" && role === "operator")) return;
+    const controller = new AbortController();
+    fetch("/api/leads/recipients", { credentials: "same-origin", cache: "no-store", signal: controller.signal })
+      .then(async (response) => {
+        if (response.ok) {
+          const payload = await response.json() as { items?: Recipient[] };
+          if (!controller.signal.aborted) setRecipients(Array.isArray(payload.items) ? payload.items : []);
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [role, mode, actorKey]);
 
   useEffect(() => { setSearchDraft(viewQuery.search); }, [viewQuery.search, rawSearchParams]);
   useEffect(() => {
@@ -167,12 +228,13 @@ export default function LeadWorkspace({ mode, leadId }: Props) {
     params.set("scope", viewQuery.scope); params.set("limit", "25"); params.set("includeSummary", "1");
     if (viewQuery.search) params.set("search", viewQuery.search);
     if (viewQuery.contactStatus) params.set("contactStatus", viewQuery.contactStatus);
+    if (viewQuery.phoneFilter) params.set("phoneFilter", viewQuery.phoneFilter);
     if (viewQuery.resultSetId) params.set("resultSetId", viewQuery.resultSetId);
     if (viewQuery.cursor) params.set("cursor", viewQuery.cursor);
     else params.set("page", String(viewQuery.page ?? 1));
     if (viewQuery.direction === "previous") params.set("direction", "previous");
     fetch("/api/leads?" + params.toString(), { credentials: "same-origin", cache: "no-store", signal: controller.signal }).then(async (response) => {
-      if (response.status === 401) { if (active) setAuthenticated(false); return null; }
+      if (response.status === 401) { if (active) expireSession(); return null; }
       if (!response.ok) throw await readApiError(response);
       return await response.json() as { items?: Lead[]; nextCursor?: string | null; previousCursor?: string | null; summary?: Summary };
     }).then((payload) => {
@@ -183,38 +245,20 @@ export default function LeadWorkspace({ mode, leadId }: Props) {
     }).catch((cause) => { if (active && !controller.signal.aborted) setError(cause instanceof Error ? cause.message : "Nie udało się pobrać firm."); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; controller.abort(); };
-  }, [authenticated, role, mode, parsedView.error, viewQuery, listUrl, refreshVersion, router, pathname]);
+  }, [authenticated, role, mode, parsedView.error, viewQuery, listUrl, refreshVersion, router, pathname, expireSession]);
 
   const loadLead = useCallback(async () => {
     if (!leadId) return;
     setLoading(true); setError("");
     try {
       const response = await fetch("/api/leads/" + encodeURIComponent(leadId), { credentials: "same-origin", cache: "no-store" });
-      if (response.status === 401) { setAuthenticated(false); return; }
+      if (response.status === 401) { expireSession(); return; }
       if (!response.ok) throw await readApiError(response);
       setLead(await response.json() as Lead);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Nie udało się pobrać szczegółów firmy."); }
     finally { setLoading(false); }
-  }, [leadId]);
+  }, [leadId, expireSession]);
   useEffect(() => { if (authenticated && mode === "detail") void loadLead(); }, [authenticated, mode, loadLead]);
-
-  async function loadVehicleDetails(runId: string, retry = false) {
-    const existing = vehicleLoads[runId];
-    if ((!retry && existing?.status === "ready") || vehicleRequests.current.has(runId)) return;
-    vehicleRequests.current.add(runId);
-    setVehicleLoads((current) => ({ ...current, [runId]: { status: "loading", items: [] } }));
-    try {
-      const response = await fetch("/api/leads/" + encodeURIComponent(lead?.id ?? "") + "/snapshots/" + encodeURIComponent(runId) + "/vehicles", { credentials: "same-origin", cache: "no-store" });
-      if (response.status === 401) { setAuthenticated(false); return; }
-      if (!response.ok) throw await readApiError(response);
-      const payload = await response.json() as { items?: Vehicle[] };
-      setVehicleLoads((current) => ({ ...current, [runId]: { status: "ready", items: Array.isArray(payload.items) ? payload.items : [] } }));
-    } catch (cause) {
-      setVehicleLoads((current) => ({ ...current, [runId]: { status: "error", items: [], message: cause instanceof Error ? cause.message : "Nie udało się pobrać pojazdów." } }));
-    } finally {
-      vehicleRequests.current.delete(runId);
-    }
-  }
 
   useEffect(() => {
     if (!authenticated || mode !== "detail" || !leadId) return;
@@ -222,12 +266,12 @@ export default function LeadWorkspace({ mode, leadId }: Props) {
     const params = new URLSearchParams(serializeLeadViewQuery(queueQuery, false));
     fetch("/api/leads/" + encodeURIComponent(leadId) + "/navigation?" + params.toString(), { credentials: "same-origin", cache: "no-store", signal: controller.signal })
       .then(async (response) => {
-        if (response.status === 401) { setAuthenticated(false); return null; }
+        if (response.status === 401) { if (!controller.signal.aborted) expireSession(); return null; }
         if (!response.ok) throw await readApiError(response);
         return await response.json() as { previousLeadId: string | null; nextLeadId: string | null };
       }).then((value) => { if (value) setQueue(value); }).catch(() => { if (!controller.signal.aborted) setQueue(null); });
     return () => controller.abort();
-  }, [authenticated, mode, leadId, queueQuery, refreshVersion]);
+  }, [authenticated, mode, leadId, queueQuery, refreshVersion, expireSession]);
 
   useEffect(() => {
     if (!listData || !actorKey || typeof window === "undefined" || restoredKey.current === listUrl) return;
@@ -263,7 +307,7 @@ export default function LeadWorkspace({ mode, leadId }: Props) {
         method: "PATCH", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
         body: JSON.stringify({ status, expectedVersion: target.contactStatusVersion }),
       });
-      if (response.status === 401) { setAuthenticated(false); return; }
+      if (response.status === 401) { expireSession(); return; }
       if (response.status === 409) {
         if (mode === "detail") await loadLead();
         setRefreshVersion((value) => value + 1);
@@ -285,7 +329,7 @@ export default function LeadWorkspace({ mode, leadId }: Props) {
         method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
         body: JSON.stringify({ expectedVersion: lead.assignmentVersion }),
       });
-      if (response.status === 401) { setAuthenticated(false); return; }
+      if (response.status === 401) { expireSession(); return; }
       if (!response.ok) throw await readApiError(response);
       router.push(returnTo);
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Nie udało się zwolnić przydziału."); }
@@ -296,7 +340,7 @@ export default function LeadWorkspace({ mode, leadId }: Props) {
     setExportBusy(true); setExportMessage(""); setError("");
     try {
       const response = await fetch(buildLeadExportHref(viewQuery), { credentials: "same-origin", cache: "no-store" });
-      if (response.status === 401) { setAuthenticated(false); return; }
+      if (response.status === 401) { expireSession(); return; }
       if (!response.ok) {
         const apiError = await readApiError(response);
         if (apiError.code === "LEAD_EXPORT_LIMIT_EXCEEDED") throw new Error("Zakres obejmuje ponad 50 000 firm. Zawęź wyszukiwanie, status lub zestaw i spróbuj ponownie.");
@@ -319,14 +363,19 @@ export default function LeadWorkspace({ mode, leadId }: Props) {
     finally { setExportBusy(false); }
   }
 
-  if (authenticated === false) {
+  if (session === null) {
     const currentUrl = pathname + (rawSearchParams ? "?" + rawSearchParams : "");
     const origin = typeof window === "undefined" ? "https://goldis.invalid" : window.location.origin;
     const safeCurrentUrl = sanitizeAppReturnTo(currentUrl, origin) ?? defaultReturn;
     return <SessionRequired returnTo={safeCurrentUrl} title="Sesja wygasła" description="Zaloguj się ponownie, aby wrócić do tego widoku firm." />;
   }
-  if (sessionError) return <main className="lead-auth-required"><h1>Nie udało się sprawdzić sesji</h1><p>{sessionError}</p><button className="lead-primary" type="button" onClick={() => setSessionRetry((value) => value + 1)}>Spróbuj ponownie</button></main>;
-  if (authenticated === null) return <main className="lead-loading" role="status">Sprawdzam sesję…</main>;
+  if (!session && sessionError) return <main className="lead-auth-required"><h1>Nie udało się sprawdzić sesji</h1><p>{sessionError}</p><button className="lead-primary" type="button" onClick={retrySession}>Spróbuj ponownie</button></main>;
+  if (!session) return <main className="lead-loading" role="status">Sprawdzam sesję…</main>;
+  if (mode === "pool" && role === "operator") {
+    redirect(parsedView.error || !rawSearchParams ? "/my-results" : buildLeadListHref("/my-results", {
+      ...viewQuery, scope: "mine", cursor: null, page: undefined, direction: "next",
+    }));
+  }
 
   const pageTitle = mode === "detail" ? lead?.company ?? "Szczegóły firmy" : isMine ? "Moje firmy" : "Pula firm";
   const currentPage = viewQuery.cursor ? null : viewQuery.page ?? 1;
@@ -335,19 +384,15 @@ export default function LeadWorkspace({ mode, leadId }: Props) {
   const openPage = (page: number) => router.push(buildLeadListHref(pathname, { ...viewQuery, cursor: null, direction: "next", page }), { scroll: false });
   const emptyState = listData?.summary.scopeTotal === 0
     ? isMine
-      ? <div className="lead-empty"><h2>Nie masz jeszcze przydzielonych firm</h2><p>Firmy z uruchomionych przez Ciebie automatyzacji oraz przekazane Ci przez inne osoby pojawią się tutaj.</p>{canAssign && <Link className="lead-inline-link" href="/results/oc-policy-verification">Otwórz pulę firm →</Link>}</div>
+      ? <div className="lead-empty"><h2>Nie masz jeszcze przydzielonych firm</h2><p>Firmy z uruchomionych przez Ciebie automatyzacji oraz przekazane Ci przez inne osoby pojawią się tutaj.</p>{canAssign && role !== "operator" && <Link className="lead-inline-link" href="/results/oc-policy-verification">Otwórz pulę firm →</Link>}</div>
       : <div className="lead-empty"><h2>W puli nie ma jeszcze gotowych firm</h2><p>Firmy pojawią się po zakończeniu sprawdzania OC.</p>{canExecute && <Link className="lead-inline-link" href="/tools/oc-policy-verification">Rozpocznij sprawdzanie OC →</Link>}</div>
     : listData && listData.summary.matchingTotal === 0
-      ? <div className="lead-empty"><h2>Brak firm pasujących do filtrów</h2><p>Zmień status lub frazę wyszukiwania.</p><button className="lead-inline-link" type="button" onClick={() => navigateWithQuery({ ...viewQuery, search: "", contactStatus: "" })}>Wyczyść filtry</button></div>
+      ? <div className="lead-empty"><h2>Brak firm pasujących do filtrów</h2><p>Zmień filtry lub frazę wyszukiwania.</p><button className="lead-inline-link" type="button" onClick={() => navigateWithQuery({ ...viewQuery, search: "", contactStatus: "", phoneFilter: "" })}>Wyczyść filtry</button></div>
       : listData && listData.summary.matchingTotal > 0
         ? <div className="lead-empty"><h2>Brak firm na tej stronie</h2><p>Lista mogła się zmienić. Odśwież ją lub wróć do dostępnych wyników.</p><button className="lead-inline-link" type="button" onClick={() => setRefreshVersion((value) => value + 1)}>Odśwież listę</button>{currentPage !== null && currentPage > 1 && <button className="lead-inline-link" type="button" onClick={() => openPage(Math.max(1, Math.min(currentPage - 1, pageCount)))}>Wróć do wyników</button>}{viewQuery.cursor && <button className="lead-inline-link" type="button" onClick={() => openPage(1)}>Przejdź do pierwszej strony</button>}</div>
         : null;
 
-  return <div className={"lead-app-shell" + (sidebarExpanded ? "" : " is-collapsed")}>
-    <LeadSidebar role={role} pathname={pathname} onExpandedChange={setSidebarExpanded} />
-    <main className="lead-main">
-      <GoldToolbar role={role} />
-      <div className="lead-content">
+  return <main className="lead-content">
         {mode === "detail" ? <>
           <Link className="lead-back-link" href={returnTo}>← Wróć do {detailFromMine ? "moich firm" : "puli firm"}</Link>
           {loading && !lead ? <div className="lead-loading" role="status">Wczytuję szczegóły firmy…</div> : lead ? <>
@@ -374,24 +419,7 @@ export default function LeadWorkspace({ mode, leadId }: Props) {
                 {lead.sourceRows?.length ? <div className="lead-source-list">{lead.sourceRows.map((source) => <article key={source.rowNumber}><span className="lead-row-number">Wiersz {source.rowNumber}</span><strong>{source.companyName}</strong><p>{source.decisionMakerName || "Brak osoby decyzyjnej"} · NIP {source.nip || "—"} · REGON {source.regon || "—"}</p><small>{source.mobile && "Komórka " + source.mobile}{source.mobile && source.phone && " · "}{source.phone && "Telefon " + source.phone}{(source.mobile || source.phone) && source.email && " · "}{source.email}</small></article>)}</div> : <p className="lead-muted">Brak szczegółowych wierszy źródłowych dla tego wyniku.</p>}
               </article>}
             </section>
-            <section className="lead-panel lead-vehicles-panel" aria-labelledby="lead-vehicles-heading">
-              <div className="lead-section-heading"><div><h2 id="lead-vehicles-heading">Pojazdy w wynikach tego importu</h2><p>Każda pozycja pozostaje przypisana do firmy i zadania, w którym została odczytana.</p></div></div>
-              {lead.snapshots.length ? <div className="lead-vehicle-runs">{lead.snapshots.map((snapshot) => {
-                const loaded = vehicleLoads[snapshot.runId];
-                return <details className="lead-vehicle-run" key={snapshot.runId} onToggle={(event) => { if (event.currentTarget.open) void loadVehicleDetails(snapshot.runId); }}>
-                  <summary><span>Wynik z {snapshot.referenceDate}</span><span>{snapshot.policyCount} pozycji OC</span></summary>
-                  {loaded?.status === "loading" && <p className="lead-vehicle-feedback" role="status">Wczytuję zapisane pojazdy…</p>}
-                  {loaded?.status === "error" && <p className="lead-vehicle-feedback" role="alert">{loaded.message} <button className="lead-inline-link" type="button" onClick={() => void loadVehicleDetails(snapshot.runId, true)}>Spróbuj ponownie</button></p>}
-                  {loaded?.status === "ready" && (loaded.items.length ? <div className="lead-vehicle-list" role="list" aria-label={"Pojazdy z wyniku " + snapshot.referenceDate}>{loaded.items.map((vehicle) => <article className="lead-vehicle-item" key={vehicle.sourceOrdinal} role="listitem">
-                    <div><span>Nr rejestracyjny</span><strong>{vehicle.registration || "Brak w danych"}</strong></div>
-                    <div><span>Marka i model</span><strong>{[vehicle.make, vehicle.model].filter(Boolean).join(" ") || "Brak w danych"}</strong></div>
-                    <div><span>Grupa pojazdu</span><strong>{vehicle.group || "—"}</strong></div>
-                    <div><span>Ubezpieczyciel</span><strong>{vehicle.insurer || "—"}</strong></div>
-                    <div><span>Okres ochrony</span><strong>{[vehicle.coverageFrom, vehicle.coverageTo].filter(Boolean).join(" – ") || "—"}</strong></div>
-                  </article>)}</div> : <p className="lead-vehicle-feedback">Ten wynik nie zawiera zapisanych pozycji pojazdów.</p>)}
-                </details>;
-              })}</div> : <p className="lead-vehicle-feedback">Nie znaleziono zapisanych wyników pojazdów dla tej firmy.</p>}
-            </section>
+            <LeadVehicleResults key={`${actorKey}:${lead.id}`} leadId={lead.id} datedRuns={lead.vehicleResults ?? lead.snapshots} onUnauthorized={expireSession} />
             {canAssign && detailFromMine && lead.canReleaseAssignment && <section className="lead-release-action" aria-label="Zarządzanie przydziałem">
               {releaseConfirmation ? <div className="lead-release-confirm" role="group" aria-label="Potwierdź zwrot przydziału"><p>Firma wróci do osoby, która przekazała Ci ją ostatnio.</p><button className="lead-secondary" type="button" onClick={() => setReleaseConfirmation(false)}>Zachowaj przydział</button><button className="lead-danger-button" type="button" disabled={busyLeadId === lead.id} onClick={() => void releaseAssignment()}>{busyLeadId === lead.id ? "Zwracam…" : "Potwierdź zwrot"}</button></div>
                 : <button className="lead-secondary" type="button" onClick={() => setReleaseConfirmation(true)}>Zwróć firmę</button>}
@@ -402,7 +430,7 @@ export default function LeadWorkspace({ mode, leadId }: Props) {
           <div className="lead-page-heading"><div><h1>{pageTitle}</h1><p>{isMine ? "Firmy przydzielone Tobie. Po rozmowie zapisz decyzję i przejdź dalej." : "Gotowe wyniki OC. Możesz przekazywać firmy ze swojej puli innym osobom."}</p></div>
             <div className="lead-read-state" role="status" aria-live="polite">{loading && listData ? "Odświeżam…" : listData ? "Odczytano: " + dateLabel(listData.summary.checkedAt) : ""}</div></div>
           {listData && <section className="lead-metrics" aria-label="Podsumowanie firm w tym widoku"><article><span>Firmy w tym widoku</span><strong>{listData.summary.matchingTotal}</strong><small>{listData.summary.scopeTotal} w wybranym zakresie</small></article><article><span>Do kontaktu</span><strong>{listData.summary.byContactStatus.not_contacted}</strong><small>Nie kontaktowano</small></article><article><span>Po kontakcie</span><strong>{listData.summary.byContactStatus.contacted}</strong><small>Oczekują na decyzję</small></article><article><span>Zainteresowane</span><strong>{listData.summary.byContactStatus.offer_accepted}</strong><small>Zaakceptowano ofertę</small></article></section>}
-          {canAssign && <LeadAllocationPanel key={actorKey + ":" + (viewQuery.resultSetId ?? "pool")} recipients={recipients} csrfToken={csrfToken} actorKey={actorKey} resultSetId={viewQuery.resultSetId} onUnauthorized={markUnauthorized} onAllocated={() => setRefreshVersion((value) => value + 1)} />}
+          {canAssign && <LeadAllocationPanel key={actorKey + ":" + (viewQuery.resultSetId ?? "pool")} recipients={recipients} csrfToken={csrfToken} actorKey={actorKey} resultSetId={viewQuery.resultSetId} onUnauthorized={expireSession} onAllocated={() => setRefreshVersion((value) => value + 1)} />}
           <section className="lead-panel lead-table-panel" aria-busy={loading}>
             <div className="lead-section-heading"><div><h2>{isMine ? "Firmy przydzielone do mnie" : "Wyniki firm OC"}</h2><p>Excel obejmie wszystkie firmy pasujące do aktywnych filtrów.</p></div>
               <div className="lead-table-actions">{canDownloadResults ? <button className="lead-secondary" type="button" disabled={exportBusy} onClick={() => void exportCurrentView()}>{exportBusy ? "Przygotowuję Excel…" : isMine ? "Eksportuj moje firmy" : "Eksportuj firmy z tego widoku"}</button> : <span className="lead-muted">Nie masz prawa pobierania wyników OC.</span>}
@@ -412,6 +440,7 @@ export default function LeadWorkspace({ mode, leadId }: Props) {
             <form className="lead-filters" onSubmit={(event: FormEvent<HTMLFormElement>) => { event.preventDefault(); navigateWithQuery({ ...viewQuery, search: searchDraft.trim() }); }}>
               <label className="lead-search-label"><span>Szukaj firmy</span><input value={searchDraft} maxLength={120} onChange={(event) => setSearchDraft(event.target.value)} placeholder="Nazwa, NIP lub REGON" /></label>
               <label><span>Status kontaktu</span><select value={viewQuery.contactStatus} onChange={(event) => navigateWithQuery({ ...viewQuery, contactStatus: event.target.value as LeadViewQuery["contactStatus"] })}><option value="">Wszystkie statusy</option>{Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+              {isMine && <label><span>Numer telefonu</span><select value={viewQuery.phoneFilter} onChange={(event) => navigateWithQuery({ ...viewQuery, phoneFilter: event.target.value as LeadViewQuery["phoneFilter"] })}><option value="">Wszystkie firmy</option><option value="any">Z numerem telefonu lub komórki</option><option value="mobile">Z numerem komórki</option><option value="phone">Z numerem telefonu</option><option value="none">Bez numeru telefonu i komórki</option></select></label>}
               <button className="lead-secondary" type="submit">Szukaj</button>
             </form>
             {error && <div className="lead-feedback" role="alert"><span>{error}</span>{!loading && <button type="button" className="lead-inline-link" onClick={() => setRefreshVersion((value) => value + 1)}>Spróbuj ponownie</button>}</div>}
@@ -438,7 +467,5 @@ export default function LeadWorkspace({ mode, leadId }: Props) {
             </nav>}
           </section>
         </>}
-      </div>
-    </main>
-  </div>;
+  </main>;
 }

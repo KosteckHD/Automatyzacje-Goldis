@@ -151,7 +151,7 @@ export default function SubmissionDetail({ submissionId }: { submissionId: strin
   const secondaryItems = (counts.excluded ?? 0) + (counts.skipped ?? 0) + (counts.cancelled ?? 0);
 
   return <main className="history-page submission-page">
-    <header className="history-topbar"><a className="history-brand" href="/" aria-label="Goldis — katalog"><GoldisLogo variant="header" /><span>Goldis · Platforma automatyzacji</span></a><nav aria-label="Nawigacja"><a href="/">Katalog</a><a href="/imports">Importy</a><a href="/runs">Zadania</a><a href="/account">Moje konto</a></nav></header>
+    <header className="history-topbar"><a className="history-brand" href="/" aria-label="Goldis — katalog"><GoldisLogo variant="header" /><span>Goldis · Platforma automatyzacji</span></a><nav aria-label="Nawigacja"><a href="/">Katalog</a>{session?.role === "admin" && <><a href="/imports">Importy</a><a href="/runs">Zadania</a></>}<a href="/account">Moje konto</a></nav></header>
     <section className="history-content">
       <p className="eyebrow">PLATFORMA / ZADANIA</p><h1>Stan zgłoszenia</h1>
       {auth === "loading" && <p className="history-notice" role="status">Sprawdzanie sesji…</p>}
@@ -186,7 +186,7 @@ export default function SubmissionDetail({ submissionId }: { submissionId: strin
         </section>
       </>}
       {!submission && auth === "ready" && !error && <p className="history-notice" role="status">Ładowanie zgłoszenia…</p>}
-      <p className="submission-back"><a href="/tools/oc-policy-verification">Wróć do narzędzia OC</a> · <a href="/runs">Historia zadań</a></p>
+      <p className="submission-back"><a href="/tools/oc-policy-verification">Wróć do narzędzia OC</a>{session?.role === "admin" && <> · <a href="/runs">Historia zadań</a></>}</p>
     </section>
   </main>;
 }
