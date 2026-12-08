@@ -55,6 +55,10 @@ export class RunsReadService {
             portal: incident.portal,
             reasonCode: incident.reasonCode,
             fieldCode: incident.fieldCode,
+            compensaStartUnconfirmed:
+              incident.portal === "compensa" &&
+              run.lastSafeStep === "compensa_start_intent" &&
+              !run.externalCaseRef?.trim(),
             createdAt: incident.createdAt,
             retryAllowed: canResumeAuth,
             canResumeAuth,

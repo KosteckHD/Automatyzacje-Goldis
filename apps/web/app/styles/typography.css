@@ -1,0 +1,144 @@
+/* Shared Goldis type scale. Display serif is reserved for the entry brand panels. */
+body {
+  font-family: var(--font-body), Arial, sans-serif;
+  font-size: var(--type-body);
+  line-height: var(--type-body-leading);
+  font-synthesis: none;
+}
+
+.lead-app-shell :is(.lead-page-heading h1, .review-hero h1, .admin-hero h1, .account-content h1),
+.legacy-platform-frame :is(.history-content h1, .admin-hero h1, .account-content h1),
+.gold-dashboard .gold-heading h1 {
+  font-family: var(--font-body), Arial, sans-serif;
+  font-size: var(--type-h1);
+  font-weight: var(--weight-semibold);
+  letter-spacing: -.025em;
+  line-height: 1.15;
+  text-wrap: balance;
+}
+
+.lead-app-shell .lead-content :is(.lead-section-heading h2, .lead-panel h2, .platform-empty-state h2, .review-card h2),
+.legacy-platform-frame :is(.admin-section-title h2, .admin-card h2, .admin-card h3, .account-card h2, .history-row h2),
+.gold-dashboard :is(.gold-section-heading h2, .gold-tools h2) {
+  font-family: var(--font-body), Arial, sans-serif;
+  font-size: var(--type-h2);
+  font-weight: var(--weight-semibold);
+  letter-spacing: -.02em;
+  line-height: 1.25;
+  text-wrap: balance;
+}
+
+.lead-app-shell :is(.lead-panel h3, .notification-title-row h3, .team-page h3),
+.legacy-platform-frame :is(.admin-card h3, .admin-confirm-dialog h2),
+.gold-dashboard .gold-details h3 {
+  font-family: var(--font-body), Arial, sans-serif;
+  font-size: var(--type-h3);
+  font-weight: var(--weight-semibold);
+  line-height: 1.35;
+}
+
+.lead-app-shell :is(.lead-filters label, .lead-search-label, .team-search label, .reports-filter label),
+.legacy-platform-frame :is(.admin-field, .history-filters label, .auth-recovery-form label),
+.auth-recovery-panel .auth-recovery-form label {
+  font-family: var(--font-body), Arial, sans-serif;
+  font-size: var(--type-label);
+  line-height: 1.4;
+}
+
+.lead-app-shell :is(.lead-table th, .team-table th, .review-filters label),
+.legacy-platform-frame :is(.admin-table-wrap th, .history-list th),
+.gold-dashboard :is(.gold-list th, .gold-filters button) {
+  font-family: var(--font-body), Arial, sans-serif;
+  font-size: var(--type-caption);
+  font-weight: var(--weight-semibold);
+  line-height: 1.35;
+}
+
+.lead-app-shell :is(.lead-table td, .team-table td, .notification-copy p, .lead-panel p),
+.legacy-platform-frame :is(.admin-table-wrap td, .history-row p, .account-card p),
+.gold-dashboard :is(.gold-list td, .gold-details p) {
+  font-family: var(--font-body), Arial, sans-serif;
+  font-size: var(--type-small);
+  line-height: 1.5;
+}
+
+.lead-app-shell :is(.lead-count-tag, .lead-ready-tag, .lead-status-pill, .platform-action-item small),
+.legacy-platform-frame :is(.admin-counter, .admin-kpis small, .admin-report-kpis small),
+.auth-recovery-panel :is(.auth-recovery-description, .auth-recovery-form small) {
+  font-size: var(--type-small);
+  line-height: 1.45;
+}
+
+.lead-app-shell :is(.lead-table td, .team-table td, .lead-metrics strong, .reports-kpis strong),
+.legacy-platform-frame :is(.admin-table-wrap td, .admin-kpis strong, .admin-report-kpis strong),
+.gold-dashboard :is(.gold-list td, .gold-status) {
+  font-variant-numeric: tabular-nums;
+}
+
+.lead-app-shell :is(.lead-mono, .lead-table .mono),
+.legacy-platform-frame :is(.mono, .result-id, .file-mark),
+.oc-automation :is(.result-id, .mono) {
+  font-family: var(--font-data), Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.oc-automation :is(.oc-automation-heading h1, .oc-step-panel-heading h2),
+.lead-app-shell .workspace :is(.sectionHeading h2, .tableScroll th, .tableScroll td),
+.legacy-platform-frame .admin-main :is(.admin-button, .admin-quiet, .admin-filter-inline select),
+.account-content :is(.admin-button, .admin-quiet) {
+  font-family: var(--font-body), Arial, sans-serif;
+}
+
+.oc-automation .oc-step-panel-content .row-tools .row-search input[type="search"] {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  font-family: var(--font-body), Arial, sans-serif;
+  font-size: var(--type-label);
+}
+
+.lead-app-shell .workspace :is(.tableScroll th, .dictionaryTools > label, .runControls > label) {
+  font-size: var(--type-caption);
+}
+
+.lead-app-shell .workspace .tableScroll td {
+  font-size: var(--type-small);
+}
+
+.auth-recovery-panel h2,
+.login-card h2 {
+  font-family: var(--font-body), Arial, sans-serif;
+  font-size: var(--type-h2);
+  font-weight: var(--weight-semibold);
+  letter-spacing: -.02em;
+}
+
+/* Keep utility labels and KPI values in the variable sans family. The loaded mono file is regular weight only. */
+.lead-app-shell :is(.lead-nav-label, .lead-overline, .lead-row-number, .lead-metrics article > strong, .platform-team-stats strong, .reports-kpis article strong),
+.legacy-platform-frame :is(.admin-kpis strong, .admin-report-kpis strong, .review-metrics strong, .metrics strong, .submission-counts dd),
+.oc-automation :is(.oc-automation-breadcrumb, .oc-step-rail h2, .oc-step-counter, .oc-step-number, .metrics strong, .submission-counts dd),
+.lead-app-shell .workspace .summaryStrip strong {
+  font-family: var(--font-body), Arial, sans-serif;
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+.lead-app-shell :is(.lead-nav-label, .lead-overline, .lead-row-number),
+.oc-automation :is(.oc-automation-breadcrumb, .oc-step-rail h2, .oc-step-counter, .oc-step-number) {
+  font-size: var(--type-caption);
+  line-height: 1.4;
+  letter-spacing: .06em;
+}
+
+.lead-app-shell :is(.lead-mono, .lead-table .mono, .result-id, .file-mark),
+.legacy-platform-frame :is(.mono, .result-id, .file-mark, .history-technical-details code, .audit-event-main code, .review-meta code, .review-candidates code, .review-diff strong),
+.oc-automation :is(.mono, .result-id) {
+  font-weight: var(--weight-regular);
+}
+
+@media (max-width: 680px) {
+  .lead-app-shell .lead-content :is(.lead-page-heading h1, .review-hero h1),
+  .legacy-platform-frame :is(.admin-hero h1, .account-content h1) {
+    font-size: clamp(1.75rem, 7vw, 2.25rem);
+  }
+}

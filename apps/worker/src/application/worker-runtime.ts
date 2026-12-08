@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Worker } from "bullmq";
+import { startPzuVehicleWorker } from "./pzu-vehicle-worker";
 import { Pool, type PoolClient } from "pg";
 import { invalidateStaleAuthChallenges } from "../features/authentication/auth-challenges";
 import { BrowserSession } from "../infrastructure/browser/browser";
@@ -299,6 +300,7 @@ export function createProductionRunProcessor(
 
 export async function startRunWorker(options: { startPaused?: boolean } = {}) {
   const runtimeConfig = loadWorkerRuntimeConfig();
+  const startPaused = options.startPaused ?? runtimeConfig.startPaused;
   await assertWorkerApiReady(runtimeConfig.readinessEnvironment);
   // One browser owner for the worker lifetime; portal adapters reuse it across jobs.
   const browser = new BrowserSession({
@@ -318,12 +320,14 @@ export async function startRunWorker(options: { startPaused?: boolean } = {}) {
   let staging: WorkerResultStagingStore | null = null;
   let resultForwarder: WorkerResultForwarder | null = null;
   try {
+    await browser.reserve();
     await assertPoolRuntimeDatabaseRole(pool, "goldis_worker");
     portalOwner = await pool.connect();
     const ownership = await portalOwner.query<{ acquired: boolean }>(
       "SELECT pg_try_advisory_lock(205746858, 1) AS acquired",
     );
     if (ownership.rows[0]?.acquired !== true) throw new Error("PORTAL_WORKER_ALREADY_RUNNING");
+    await pool.query("DELETE FROM worker_runtime_status WHERE worker_id = 'portal-worker-profile-conflict'");
     await invalidateStaleAuthChallenges(pool, browser.sessionId);
     if (runtimeConfig.stagingDirectory && runtimeConfig.stagingKeyVersion) staging = new WorkerResultStagingStore(runtimeConfig.stagingEnvironment);
     if (staging) {
@@ -357,6 +361,13 @@ export async function startRunWorker(options: { startPaused?: boolean } = {}) {
     );
   } catch (error) {
     console.error("RUN_WORKER_PRIVATE_SERVICES_START_FAILED", safeStartupFailureCode(error));
+    if (safeStartupFailureCode(error) === "WORKER_PROFILE_ALREADY_IN_USE") {
+      await pool.query(
+        `INSERT INTO worker_runtime_status (worker_id, mode, portal_config_valid, observed_at)
+         VALUES ('portal-worker-profile-conflict', 'off', false, now())
+         ON CONFLICT (worker_id) DO UPDATE SET observed_at = EXCLUDED.observed_at`,
+      ).catch(() => undefined);
+    }
     inbox.close();
     await codeReceiver?.close();
     await browser.close();
@@ -370,6 +381,12 @@ export async function startRunWorker(options: { startPaused?: boolean } = {}) {
   }
   const workerSessionId = browser.sessionId;
   const shutdownController = new AbortController();
+  const pzuWorker = !startPaused && process.env.PZU_VEHICLE_EXPORT_ENABLED === "1"
+    ? startPzuVehicleWorker(redisConnection(runtimeConfig.redisUrl), {
+      ...process.env, ...runtimeConfig.resultForwarderEnvironment,
+    }, { headless: runtimeConfig.headless, chromiumSandbox: runtimeConfig.chromiumSandbox,
+      channel: runtimeConfig.browserChannel }, shutdownController.signal)
+    : undefined;
   const worker = new Worker<{ runId: string }>(queueName, createProductionRunProcessor(
     pool, live, workerSessionId,
     (runId, lease, signal) => deliverStagedResult(pool, runId, lease, signal, resultForwarder!, staging),
@@ -378,11 +395,11 @@ export async function startRunWorker(options: { startPaused?: boolean } = {}) {
     connection: redisConnection(runtimeConfig.redisUrl),
     concurrency: 1,
     maxStalledCount: 1,
-    autorun: options.startPaused !== true,
+    autorun: startPaused !== true,
   });
   worker.on("failed", () => console.error("RUN_WORKER_JOB_FAILED"));
   worker.on("error", () => console.error("RUN_WORKER_CONNECTION_ERROR"));
-  if (options.startPaused) {
+  if (startPaused) {
     await worker.pause();
     void worker.run().catch(() => console.error("RUN_WORKER_CONNECTION_ERROR"));
   }
@@ -410,7 +427,10 @@ export async function startRunWorker(options: { startPaused?: boolean } = {}) {
     shutdownWorkerResources({
       stopJobAdmission: () => shutdownController.abort(),
       timers: [runtimeHeartbeat, stagingReconcile],
-      worker,
+      worker: {
+        pause: async (force) => { await Promise.all([worker.pause(force), pzuWorker?.pause(force)]); },
+        close: async () => { await Promise.all([worker.close(), pzuWorker?.close()]); },
+      },
       inbox,
       codeReceiver,
       browser,

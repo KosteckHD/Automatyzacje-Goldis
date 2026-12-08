@@ -22,6 +22,10 @@
 .history-row h2{margin:5px 0;color:var(--color-text);font-size:1rem;font-weight:650;overflow-wrap:anywhere}
 .history-row p{margin:4px 0;color:var(--color-text-muted);font-size:.78rem;overflow-wrap:anywhere}
 .history-row time{display:block;margin-top:7px;color:#87847e;font-size:.68rem}
+.history-technical-details{display:grid;gap:5px;margin-top:9px;color:var(--color-text-muted);font-size:.68rem}
+.history-technical-details summary{width:max-content;min-height:36px;display:inline-flex;align-items:center;cursor:pointer;color:var(--color-gold-hover);font-weight:650}
+.history-technical-details code{overflow-wrap:anywhere;font:600 .67rem var(--font-data),Consolas,monospace}
+.history-technical-details summary:focus-visible{outline:2px solid var(--color-gold-hover);outline-offset:2px}
 .history-row-actions{display:flex;flex:0 0 auto;flex-direction:column;align-items:flex-end;gap:9px}
 .history-open,.history-download{min-height:38px;display:inline-flex;align-items:center;justify-content:center;padding:7px 12px;border:1px solid var(--color-gold);border-radius:var(--radius-control);color:var(--color-gold-hover);font-size:.74rem;font-weight:700;text-decoration:none;white-space:nowrap}
 .history-open:hover,.history-download:hover{background:#d9b65f18}
@@ -64,3 +68,4 @@
 .platform-tool-card:hover{border-color:#85703c;transform:translateY(-2px)}.platform-tool-card .eyebrow{margin:0 0 13px}.platform-tool-card strong{font:520 1.45rem/1.15 var(--font-display),Georgia,serif}.platform-tool-card span:not(.eyebrow){margin-top:9px;color:var(--color-text-muted);font-size:.8rem}.platform-tool-card small{margin-top:auto;padding-top:18px;color:var(--color-gold-hover);font-size:.72rem;font-weight:650}
 .platform-tool-card.is-disabled{opacity:.6;cursor:not-allowed}.platform-history-links{display:flex;flex-wrap:wrap;gap:10px;margin-top:26px}.platform-history-links a{padding:9px 13px;border:1px solid var(--color-border);border-radius:var(--radius-control);color:var(--color-text-muted);font-size:.76rem;text-decoration:none}.platform-history-links a:hover{border-color:var(--color-gold);color:var(--color-gold-hover)}
 @media(max-width:640px){.platform-home header{align-items:flex-start;flex-direction:column}.platform-home header nav{gap:12px}}
+.audit-event { background: var(--color-surface); }

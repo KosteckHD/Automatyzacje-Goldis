@@ -7,6 +7,7 @@ const roleUrls = [
   ["goldis_api", process.env.DATABASE_URL],
   ["goldis_worker", process.env.WORKER_DATABASE_URL],
   ["goldis_enrichment", process.env.ENRICHMENT_DATABASE_URL],
+  ["goldis_commission", process.env.COMMISSION_DATABASE_URL],
 ];
 
 async function inspect(name, url) {
@@ -22,6 +23,10 @@ async function inspect(name, url) {
         FROM pg_auth_members membership
         JOIN pg_roles parent ON parent.oid = membership.roleid
         WHERE membership.member = r.oid), ARRAY[]::text[]) AS memberships,
+      has_table_privilege(current_user, 'public.commission_runs', 'UPDATE') AS can_update_commission_runs,
+      has_table_privilege(current_user, 'public.commission_files', 'DELETE') AS can_delete_commission_files,
+      has_table_privilege(current_user, 'public.commission_dictionary_versions', 'UPDATE') AS can_update_commission_dictionary,
+      has_table_privilege(current_user, 'public.commission_run_snapshots', 'INSERT') AS can_insert_commission_snapshots,
       has_table_privilege(current_user, 'public.automation_runs', 'UPDATE') AS can_update_runs,
       has_table_privilege(current_user, 'public.audit_events', 'UPDATE') AS can_update_audit,
       has_table_privilege(current_user, 'public.audit_events', 'SELECT') AS can_read_audit,
@@ -33,6 +38,18 @@ async function inspect(name, url) {
       has_table_privilege(current_user, 'public.source_rows', 'UPDATE') AS can_update_source_rows,
       has_column_privilege(current_user, 'public.users', 'password_hash', 'SELECT') AS can_read_password_hash,
       has_column_privilege(current_user, 'public.users', 'status', 'SELECT') AS can_read_user_status,
+      has_column_privilege(current_user, 'public.users', 'username', 'SELECT') AS can_read_username,
+      has_column_privilege(current_user, 'public.tenant_memberships', 'role', 'SELECT') AS can_read_membership_role,
+      has_column_privilege(current_user, 'public.tenant_memberships', 'status', 'SELECT') AS can_read_membership_status,
+      has_column_privilege(current_user, 'public.tenant_memberships', 'created_at', 'SELECT') AS can_read_membership_history,
+      has_column_privilege(current_user, 'public.tools', 'status', 'SELECT') AS can_read_tool_status,
+      has_column_privilege(current_user, 'public.tools', 'display_name', 'SELECT') AS can_read_tool_metadata,
+      has_column_privilege(current_user, 'public.tool_grants', 'can_execute', 'SELECT') AS can_read_execute_grant,
+      has_column_privilege(current_user, 'public.tool_grants', 'can_download_results', 'SELECT') AS can_read_other_grants,
+      has_column_privilege(current_user, 'public.users', 'enrichment_worker_lock_capability', 'UPDATE') AS can_lock_commission_user,
+      has_column_privilege(current_user, 'public.tenant_memberships', 'commission_worker_lock_capability', 'UPDATE') AS can_lock_commission_membership,
+      has_column_privilege(current_user, 'public.tools', 'commission_worker_lock_capability', 'UPDATE') AS can_lock_commission_tool,
+      has_column_privilege(current_user, 'public.tool_grants', 'commission_worker_lock_capability', 'UPDATE') AS can_lock_commission_grant,
       has_function_privilege(current_user, 'public.audit_metadata_has_sensitive_key(jsonb)', 'EXECUTE') AS can_validate_audit_metadata,
       has_column_privilege(current_user, 'public.import_batches', 'id', 'SELECT') AS can_read_import_key,
       has_column_privilege(current_user, 'public.import_batches', 'file_name', 'SELECT') AS can_read_import_filename,
@@ -134,7 +151,7 @@ async function main() {
     assert.equal(role.public_usage, true, `${name}: public schema usage`);
   }
   assert.equal(roles.goldis_migrator.public_create, true);
-  for (const name of ["goldis_api", "goldis_worker", "goldis_enrichment"]) {
+  for (const name of ["goldis_api", "goldis_worker", "goldis_enrichment", "goldis_commission"]) {
     assert.equal(roles[name].public_create, false, `${name}: DDL access`);
   }
   assert.equal(roles.goldis_api.can_update_audit, false, "API can mutate audit history");
@@ -181,7 +198,29 @@ async function main() {
       `enrichment worker can mutate authorization data: ${sensitivePrivilege}`);
     assert.equal(roles.goldis_enrichment[lockPrivilege], true, `enrichment worker cannot acquire a row lock: ${lockPrivilege}`);
   }
-  console.log("RUNTIME_DB_PERMISSION_SMOKE_PASS");
+  assert.equal(roles.goldis_commission.can_update_commission_runs, true);
+  assert.equal(roles.goldis_commission.can_insert_commission_snapshots, true);
+  assert.equal(roles.goldis_commission.can_delete_commission_files, false);
+  assert.equal(roles.goldis_commission.can_update_commission_dictionary, false);
+  for (const privilege of ["can_read_password_hash", "can_read_username", "can_update_runs", "can_update_source_rows", "can_change_tool_grant", "can_update_audit"]) {
+    assert.equal(roles.goldis_commission[privilege], false, `commission worker has unrelated privilege: ${privilege}`);
+  }
+  assert.equal(roles.goldis_commission.can_read_user_status, true, "commission worker cannot revalidate the run owner's account status");
+  for (const privilege of ["can_read_membership_role", "can_read_membership_status", "can_read_tool_status", "can_read_execute_grant"]) {
+    assert.equal(roles.goldis_commission[privilege], true, `commission worker cannot revalidate current access: ${privilege}`);
+  }
+  for (const privilege of ["can_read_membership_history", "can_read_tool_metadata", "can_read_other_grants"]) {
+    assert.equal(roles.goldis_commission[privilege], false, `commission worker can read unrelated authorization data: ${privilege}`);
+  }
+  for (const privilege of ["can_lock_commission_user", "can_lock_commission_membership", "can_lock_commission_tool", "can_lock_commission_grant"]) {
+    assert.equal(roles.goldis_commission[privilege], true, `commission worker cannot serialize authorization checks: ${privilege}`);
+  }
+  for (const privilege of ["can_update_users", "can_update_memberships", "can_update_tools", "can_update_tool_grants"]) {
+    assert.equal(roles.goldis_commission[privilege], false, `commission worker has table-wide authorization UPDATE: ${privilege}`);
+  }
+  assert.equal(roles.goldis_commission.can_append_audit, true);
+  assert.equal(roles.goldis_commission.can_validate_audit_metadata, true);
+  console.log("RUNTIME_DB_PERMISSION_SMOKE_PASS commissionRole=true");
 }
 
 main().catch((error) => {

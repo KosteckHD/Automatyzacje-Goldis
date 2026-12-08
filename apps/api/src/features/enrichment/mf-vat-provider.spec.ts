@@ -8,6 +8,20 @@ import { RegistryProviderError } from "./registry-provider";
 const nip = "0000000000";
 const fixedNow = () => new Date("2026-10-07T00:30:00.000Z");
 
+test("MF official environments use a single api path for individual and batch searches", async () => {
+  for (const [environment, host] of [["production", "wykazpodatnikowvat.mf.gov.pl"], ["test", "wykazpodatnikowvat-test.mf.gov.pl"]] as const) {
+    const urls: string[] = [];
+    const fetchImpl: typeof fetch = async (input) => { urls.push(String(input)); throw new Error("offline fixture"); };
+    const provider = new MfVatRegistryProvider({ environment, fetchImpl, now: fixedNow });
+    await assert.rejects(provider.lookupByNip(nip));
+    await assert.rejects(provider.lookupManyByNip([nip]));
+    assert.deepEqual(urls, [
+      `https://${host}/api/search/nip/${nip}?date=2026-10-07`,
+      `https://${host}/api/search/nips/${nip}?date=2026-10-07`,
+    ]);
+  }
+});
+
 async function withServer(
   handler: (request: import("node:http").IncomingMessage, response: import("node:http").ServerResponse) => void,
   run: (baseUrl: string) => Promise<void>,

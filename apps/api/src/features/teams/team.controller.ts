@@ -76,8 +76,8 @@ export class TeamController {
   }
 
   @Get("users/:userId/access")
-  access(@Req() request: Request, @Param("userId") userId: string) {
-    return this.team.access(actor(request), userId);
+  access(@Req() request: Request, @Param("userId") userId: string, @Query("toolId") toolId?: string) {
+    return this.team.access(actor(request), userId, toolId);
   }
 
   @Put("users/:userId/access")

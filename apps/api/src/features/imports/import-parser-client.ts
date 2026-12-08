@@ -85,7 +85,7 @@ function validSourceRow(value: unknown): value is SourceRow {
   return (
     Number.isSafeInteger(row.rowNumber) &&
     (row.rowNumber as number) >= 2 &&
-    (row.rowNumber as number) <= 40_000 &&
+    (row.rowNumber as number) <= 100_000 &&
     textFields.every((field) => typeof row[field] === "string" && (row[field] as string).length <= 32 * 1024) &&
     (row.decisionMakerName === null ||
       (typeof row.decisionMakerName === "string" && row.decisionMakerName.length <= 32 * 1024)) &&
@@ -166,7 +166,7 @@ export async function parseImportWorkbookRemotely(
         "x-goldis-import-parser-key": secret,
       },
       body: Uint8Array.from(buffer),
-      signal: AbortSignal.timeout(65_000),
+      signal: AbortSignal.timeout(245_000),
     });
   } catch {
     throw new ImportParserClientError("IMPORT_PARSER_UNAVAILABLE", 2);
@@ -191,7 +191,7 @@ export async function parseImportWorkbookRemotely(
     throw new ImportParserClientError("IMPORT_PARSER_UNAVAILABLE");
   }
   const rows = (payload as { rows: unknown[] }).rows;
-  if (rows.length > 39_999 || !rows.every(validSourceRow))
+  if (rows.length > 99_999 || !rows.every(validSourceRow))
     throw new ImportParserClientError("IMPORT_PARSER_UNAVAILABLE");
   for (let index = 1; index < rows.length; index += 1) {
     if ((rows[index - 1] as SourceRow).rowNumber >= (rows[index] as SourceRow).rowNumber) {

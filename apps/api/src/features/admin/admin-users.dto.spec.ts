@@ -38,6 +38,7 @@ test("admin create-user DTO rejects unknown fields and unsupported roles", () =>
       }),
     BadRequestException,
   );
+  assert.throws(() => parseAdminCreateUserInput({ username: "example", password: "strong-password-for-test-only", role: "auditor" }), BadRequestException);
   assert.throws(
     () =>
       parseAdminCreateUserInput({

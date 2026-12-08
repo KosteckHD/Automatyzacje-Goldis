@@ -1,6 +1,6 @@
 import { isValidPesel, type IdentityMatchV1 } from "@goldis/core";
 import { randomUUID } from "node:crypto";
-import type { Page } from "playwright";
+import type { Page, Response } from "playwright";
 import type { BrowserSession } from "../../infrastructure/browser/browser";
 import { PzuEverestSession, type PzuCredentials } from "./pzu-session";
 import type { IdentityLookupResult, IdentityProvider, WorkerRunContext } from "../../features/execution/ports";
@@ -22,12 +22,11 @@ export type EverestIdentityProviderOptions = Readonly<{
   adapterVersion: string;
   resultTimeoutMs?: number;
   beforeAction?: () => Promise<void>;
-  resolvePersonName?: (context: WorkerRunContext, pesel: string) => Promise<string | null>;
 }>;
 
 function comparable(value: string): string {
-  return value.normalize("NFKC").toLocaleLowerCase("pl-PL")
-    .replace(/[^a-ząćęłńóśźż0-9]+/g, " ").trim().replace(/\s+/g, " ");
+  return value.normalize("NFKD").replace(/\p{M}/gu, "").toLocaleLowerCase("pl-PL").replace(/ł/g, "l")
+    .replace(/[^a-z0-9]+/g, " ").trim().replace(/\s+/g, " ");
 }
 
 function peselValue(value: string): string | null {
@@ -80,12 +79,13 @@ export class EverestIdentityProvider implements IdentityProvider {
     if (sessionState !== "authenticated") throw new Error(`EVEREST_SESSION_${sessionState.toUpperCase()}`);
 
     const regon = context.source.effectiveRegon;
-    const expectedName = context.source.decisionMakerName?.trim() || null;
+    const expectedName = (context.source.expectedPersonName ?? context.source.decisionMakerName)?.trim() || null;
     if (!regon) return { kind: "identity_review", reason: "name_mismatch", candidateCount: 0 };
     const page = await this.browser.page("pzu");
     const selectors = this.options.selectors;
     await this.dismissKnownOverlay(page);
     const searchToken = `__goldisSearch_${randomUUID().replace(/-/g, "")}`;
+    let responseListener: ((response: Response) => void) | undefined;
     try {
       if (selectors.searchNavigation) {
         await this.options.beforeAction?.();
@@ -115,7 +115,30 @@ export class EverestIdentityProvider implements IdentityProvider {
       await page.locator(selectors.noResults).evaluateAll((elements, token) => {
         (window as unknown as Record<string, { empty: Element[] }>)[token].empty = elements;
       }, searchToken);
+      // Guidewire can acknowledge a second empty search without changing the
+      // already-visible empty-result element. Correlate its exact button action
+      // and submitted REGON; an unrelated response cannot refresh old results.
+      const searchName = await search.getAttribute("name");
+      const searchUrl = new URL(page.url());
+      let emptyAcknowledgedAt = 0;
+      let submitted = false;
+      responseListener = response => {
+        void (async () => {
+          if (!submitted || !searchName || response.status() !== 200) return;
+          const request = response.request();
+          const target = new URL(response.url());
+          if (request.method() !== "POST" || target.origin !== searchUrl.origin || target.pathname !== searchUrl.pathname) return;
+          const body = request.postDataJSON() as Record<string, unknown>;
+          if (body?.[searchName] !== regon || body.eventSource !== `${searchName}_Button_act`) return;
+          const reply = await response.json() as { targets?: Array<{ id?: unknown; content?: unknown }> };
+          if (Array.isArray(reply.targets) && reply.targets.some(item => item.id === searchName && typeof item.content === "string")) {
+            emptyAcknowledgedAt = Date.now();
+          }
+        })().catch(() => undefined);
+      };
+      page.on("response", responseListener);
       await this.options.beforeAction?.();
+      submitted = true;
       await search.press("Enter");
       const timeout = this.options.resultTimeoutMs ?? 15_000;
       const freshRender = (elements: Element[], input: { token: string; kind: "rows" | "empty" }) => {
@@ -132,7 +155,11 @@ export class EverestIdentityProvider implements IdentityProvider {
           page.locator(selectors.noResults).evaluateAll(freshRender, { token: searchToken, kind: "empty" as const }),
         ]);
         const loading = selectors.searchLoading && await page.locator(selectors.searchLoading).first().isVisible();
-        if ((newRows || newEmpty) && !loading) { completed = true; break; }
+        const acknowledgedEmpty = emptyAcknowledgedAt > 0 && Date.now() - emptyAcknowledgedAt >= 200
+          && await page.locator(selectors.noResults).first().isVisible().catch(() => false)
+          && await page.locator(selectors.resultRows).filter({ visible: true }).count() === 0
+          && await search.getAttribute("aria-invalid") === "false" && await search.inputValue() === "";
+        if ((newRows || newEmpty || acknowledgedEmpty) && !loading) { completed = true; break; }
         await page.waitForTimeout(100);
       }
       if (!completed) throw new Error("EVEREST_SEARCH_RESULTS_UNAVAILABLE");
@@ -141,6 +168,7 @@ export class EverestIdentityProvider implements IdentityProvider {
       if (error instanceof Error && error.message === "EVEREST_OVERLAY_UNHANDLED") throw error;
       throw new Error("EVEREST_SEARCH_RESULTS_UNAVAILABLE");
     } finally {
+      if (responseListener) page.off("response", responseListener);
       await page.evaluate((token) => {
         const state = (window as unknown as Record<string, { observer?: MutationObserver }>)[token];
         state?.observer?.disconnect();
@@ -150,7 +178,7 @@ export class EverestIdentityProvider implements IdentityProvider {
 
     if (await page.locator(selectors.noResults).first().isVisible().catch(() => false)) return { kind: "not_found" };
     const rows = await page.locator(selectors.resultRows).all();
-    const candidates: Array<{ kind: "person" | "business" | "other"; name: string; pesel: string | null; invalidPesel: boolean }> = [];
+    const candidates: Array<{ kind: "person" | "business" | "company" | "other"; name: string; identifier: string; pesel: string | null; invalidPesel: boolean }> = [];
     for (const row of rows) {
       if (!await row.isVisible().catch(() => false)) continue;
       const readField = async (selector: string): Promise<string> => {
@@ -161,51 +189,65 @@ export class EverestIdentityProvider implements IdentityProvider {
         readField(selectors.fields.accountType), readField(selectors.fields.personName), readField(selectors.fields.pesel),
       ]);
       const kind = comparable(rawKind) === comparable("Osoba fizyczna") ? "person"
-        : comparable(rawKind) === comparable("Osoba fizyczna prowadząca działalność gospodarczą") ? "business" : "other";
+        : comparable(rawKind) === comparable("Osoba fizyczna prowadząca działalność gospodarczą") ? "business"
+          : comparable(rawKind) === "firma" ? "company" : "other";
       const pesel = peselValue(rawPesel);
-      candidates.push({ kind, name, pesel, invalidPesel: Boolean(rawPesel.trim()) && pesel === null });
+      candidates.push({ kind, name, identifier: rawPesel.replace(/\s/g, ""), pesel, invalidPesel: Boolean(rawPesel.trim()) && pesel === null });
     }
     if (candidates.length === 0) return { kind: "not_found" };
-    let persons = candidates.filter((candidate) => candidate.kind === "person");
-    if (persons.length === 0 && candidates.every((candidate) => candidate.kind === "other")) {
+    const sourceWords = [...new Set(comparable(context.source.companyName).split(" ").filter(word => word.length >= 4))];
+    const matchesCompany = (name: string) => {
+      const words = new Set(comparable(name).split(" "));
+      return sourceWords.length > 0 && sourceWords.every(word => words.has(word));
+    };
+    const matchesContact = (name: string) => {
+      if (!expectedName) return false;
+      const expected = comparable(expectedName).split(" ");
+      const words = new Set(comparable(name).split(" "));
+      return expected.length >= 2 && expected.every(word => words.has(word));
+    };
+    let persons = candidates.filter(candidate => candidate.kind === "person");
+    if (persons.length === 0) {
+      const companies = candidates.filter(candidate => candidate.kind === "company" && candidate.identifier === regon && matchesCompany(candidate.name));
+      if (companies.length) return { kind: "matched", identity: {
+        schemaVersion: 1, sourceRowId: context.source.id, regon, companyName: context.source.companyName,
+        firstName: "", lastName: "", pesel: "", matchMethod: "regon_company", adapterVersion: this.options.adapterVersion,
+      } };
+      // Prefer physical-person rows. With none present, an entrepreneur row
+      // can supply the PESEL subject to the same identity checks below.
+      persons = candidates.filter(candidate => candidate.kind === "business");
+    }
+    if (persons.length === 0 && candidates.every(candidate => candidate.kind === "other" || candidate.kind === "company")) {
       return { kind: "identity_review", reason: "unsupported_entity_type", candidateCount: candidates.length };
     }
-    if (persons.length > 1) {
-      const expected = expectedName ? comparable(expectedName) : null;
-      persons = persons.filter((candidate) => {
-        const name = comparable(candidate.name);
-        return expected ? name === expected || name.startsWith(`${expected} `)
-          : personNameBeforeCompany(candidate.name, context.source.companyName) !== null;
-      });
-      if (persons.length === 0) return { kind: "identity_review", reason: "name_mismatch", candidateCount: candidates.length };
-      if (persons.length > 1) return { kind: "ambiguous", candidateCount: persons.length };
-    }
     if (persons.length === 0) return { kind: "identity_review", reason: "missing_expected_person", candidateCount: candidates.length };
-    const person = persons[0];
-    const displayName = comparable(person.name);
-    const sourceCompanyWords = comparable(context.source.companyName).split(" ").filter((word) => word.length >= 4);
-    const displayWords = new Set(displayName.split(" "));
-    if (sourceCompanyWords.length === 0 || !sourceCompanyWords.every((word) => displayWords.has(word))) {
+    if (!persons.some(person => person.pesel)) return { kind: "identity_review", reason: persons.some(person => person.invalidPesel) ? "invalid_pesel" : "missing_pesel", candidateCount: candidates.length };
+    const linkedBusiness = candidates.filter(candidate => candidate.kind === "business" && candidate.pesel);
+    persons = persons.filter(person => person.pesel && (matchesCompany(person.name)
+      || (matchesContact(person.name) && linkedBusiness.some(business => business.pesel === person.pesel))));
+    if (persons.length === 0) {
       return { kind: "identity_review", reason: "name_mismatch", candidateCount: candidates.length };
     }
-    if (!person.pesel) return { kind: "identity_review", reason: person.invalidPesel ? "invalid_pesel" : "missing_pesel", candidateCount: candidates.length };
-    const business = candidates.filter((candidate) => candidate.kind === "business");
-    if (business.some((candidate) => candidate.pesel && candidate.pesel !== person.pesel)) {
+    // Several accounts with the same PESEL identify one person, not several candidates.
+    let identifiers = [...new Set(persons.map(person => person.pesel!))];
+    if (identifiers.length > 1 && expectedName) {
+      const contactIds = [...new Set(persons.filter(person => matchesContact(person.name)).map(person => person.pesel!))];
+      if (contactIds.length === 1) identifiers = contactIds;
+    }
+    if (identifiers.length > 1) return { kind: "ambiguous", candidateCount: identifiers.length };
+    const person = persons.find(person => person.pesel === identifiers[0])!;
+    if (context.source.expectedPersonName && !matchesContact(person.name)) return { kind: "identity_review", reason: "name_mismatch", candidateCount: candidates.length };
+    if (linkedBusiness.some(business => business.pesel !== person.pesel && (matchesCompany(business.name) || matchesContact(business.name)))) {
       return { kind: "identity_review", reason: "name_mismatch", candidateCount: candidates.length };
     }
-    const resolvedName = expectedName ?? personNameBeforeCompany(person.name, context.source.companyName)
-      ?? await this.options.resolvePersonName?.(context, person.pesel);
-    if (!resolvedName) return { kind: "identity_review", reason: "name_mismatch", candidateCount: candidates.length };
-    const normalizedExpectedName = comparable(resolvedName);
-    const nameMatches = expectedName
-      ? displayName === normalizedExpectedName || displayName.startsWith(`${normalizedExpectedName} `)
-      : normalizedExpectedName.split(" ").every(word => displayWords.has(word));
-    if (!nameMatches) return { kind: "identity_review", reason: "name_mismatch", candidateCount: candidates.length };
-    const name = splitPersonName(resolvedName);
-    if (!name) return { kind: "identity_review", reason: "name_mismatch", candidateCount: candidates.length };
+    const contactMatched = matchesContact(person.name);
+    const usesContactName = contactMatched && (comparable(person.name) === comparable(expectedName!) || comparable(person.name).startsWith(comparable(expectedName!) + " "));
+    const resolvedName = usesContactName ? expectedName : personNameBeforeCompany(person.name, context.source.companyName);
+    const name = resolvedName ? splitPersonName(resolvedName) : null;
     const identity: IdentityMatchV1 = {
       schemaVersion: 1, sourceRowId: context.source.id, regon, companyName: context.source.companyName,
-      ...name, pesel: person.pesel, matchMethod: expectedName ? "regon_company_name_decision_maker" : "unique_business_identity",
+      firstName: name?.firstName ?? "", lastName: name?.lastName ?? "", pesel: person.pesel!,
+      matchMethod: !name ? "regon_unique_pesel" : usesContactName ? "regon_company_name_decision_maker" : "unique_business_identity",
       adapterVersion: this.options.adapterVersion,
     };
     return { kind: "matched", identity };

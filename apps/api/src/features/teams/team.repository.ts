@@ -1,3 +1,4 @@
+import { uniquePoolCompanyPredicate } from "../../contracts/pool-company";
 import { Inject, Injectable } from "@nestjs/common";
 import { Op, QueryTypes, type Sequelize, type Transaction } from "sequelize";
 import { lockUsersInTransaction } from "../../contracts/user-serialization";
@@ -73,6 +74,7 @@ export class TeamRepository {
                 AND s.revoked_at IS NULL AND s.expires_at > now()) AS "activeSessionCount",
               (SELECT count(*)::int FROM business_leads l JOIN result_sets rs ON rs.result_set_id = l.result_set_id AND rs.tenant_id = l.tenant_id
                 WHERE l.tenant_id = m.tenant_id AND l.assigned_to_user_id = u.user_id
+                  AND l.result_status = 'ready' AND ${uniquePoolCompanyPredicate("l")}
                   AND NOT EXISTS (SELECT 1 FROM resource_tombstones deletion WHERE deletion.tenant_id = rs.tenant_id
                     AND deletion.resource_type = 'import' AND deletion.resource_id = rs.batch_id AND deletion.state <> 'completed')) AS "leadCount",
               (u.recovery_email_verified_at IS NOT NULL AND u.recovery_email_normalized IS NOT NULL) AS "hasVerifiedRecoveryEmail",

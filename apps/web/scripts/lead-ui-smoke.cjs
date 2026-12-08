@@ -3,6 +3,7 @@
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
 const { createServer } = require("node:net");
+const { readFileSync } = require("node:fs");
 const { resolve } = require("node:path");
 const { chromium } = require("playwright");
 
@@ -12,6 +13,8 @@ const tenantId = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const managerId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const employeeId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 const csrfToken = "synthetic-lead-ui-csrf-token-123456789012345";
+const olderVehicleResult = { runId: "11111111-1111-4111-8111-111111111111", referenceDate: "2026-10-11", policyCount: 1 };
+const newestVehicleResult = { runId: "22222222-2222-4222-8222-222222222222", referenceDate: "2026-11-12", policyCount: 3 };
 const probe = createServer();
 
 async function freePort() {
@@ -40,7 +43,7 @@ function lead(index, assignedToUserId = null) {
     decisionMakers: [], contacts: [], resultStatus: "ready", contactStatus: "not_contacted", contactStatusVersion: 1,
     contactStatusUpdatedAt: null, assignedToUserId, assignedTo: assignedToUserId ? "operator.demo" : null,
     assignedByUserId: assignedToUserId ? managerId : null, assignedAt: assignedToUserId ? "2026-10-11T11:00:00.000Z" : null,
-    runCount: 1, policyCount: 0, runs: [], canEditContactStatus: Boolean(assignedToUserId),
+    runCount: 1, policyCount: 0, runs: [], snapshots: [], assignmentVersion: 1, canReleaseAssignment: false, canEditContactStatus: Boolean(assignedToUserId),
   };
 }
 
@@ -66,28 +69,76 @@ async function main() {
     let alternateAvailableCount = 40;
     let poolConflictOnce = false;
     let noRecipients = false;
+    let olderVehicleRequests = 0;
+    let pzuStatus = null;
+    const pzuId = "33333333-3333-4333-8333-333333333333";
     page.on("pageerror", (error) => pageErrors.push(error.message));
 
     await context.route("**/api/**", async (route) => {
       const request = route.request();
       const url = new URL(request.url());
       const json = (body, status = 200) => route.fulfill({ status, contentType: "application/json", headers: { "cache-control": "private, no-store" }, body: JSON.stringify(body) });
-      apiCalls.push({ path: url.pathname, method: request.method(), role });
-      if (url.pathname === "/api/auth/me") return json({ role, username: `${role}.demo`, userId: role === "manager" ? managerId : employeeId, tenantId, csrfToken, mustChangePassword: false });
+      apiCalls.push({ path: url.pathname, method: request.method(), role, scope: url.searchParams.get("scope") });
+      if (url.pathname === "/api/auth/me") return json({ role, username: `${role}.demo`, userId: role === "manager" ? managerId : employeeId, tenantId, csrfToken, mustChangePassword: false,
+        tools: [{ toolId: "oc-policy-verification", canDownloadResults: true, canViewResults: true, canExecute: true }] });
       if (url.pathname === "/api/notifications") return json({ items: [], unreadCount: 0, nextCursor: null });
-      if (url.pathname === "/api/leads/recipients") return role === "manager" || role === "admin"
-        ? json({ items: noRecipients ? [] : [{ userId: employeeId, name: "operator.demo", role: "operator" }, { userId: managerId, name: "manager.demo", role: "manager" }] })
-        : json({ message: "Forbidden" }, 403);
+      if (url.pathname === "/api/leads/recipients") return json({ items: noRecipients ? [] : role === "operator" ? [{ userId: managerId, name: "manager.demo", role: "manager" }] : [{ userId: employeeId, name: "operator.demo", role: "operator" }] });
+      if (url.pathname === `/api/leads/${lead(1).id}/navigation`) return json({ previousLeadId: null, nextLeadId: lead(2).id });
+      const detailPath = `/api/leads/${lead(1).id}`;
+      const currentVehicles = `${detailPath}/snapshots/${newestVehicleResult.runId}/vehicles`;
+      const pzuPath = `${currentVehicles}/pzu-exports`;
+      const download = (name, headers = {}) => route.fulfill({
+        contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers: { "content-disposition": `attachment; filename=${name}`, ...headers },
+        body: readFileSync(resolve(__dirname, "../../api/templates/szablon_pzu.xlsx")),
+      });
+      if (url.pathname === `${currentVehicles}/basic-workbook`) return download("pojazdy-podstawowy.xlsx", {
+        "x-vehicle-export-count": "1", "x-vehicle-export-duplicates": "0",
+      });
+      if (url.pathname === `${detailPath}/snapshots/${olderVehicleResult.runId}/vehicles/pzu-exports`) return json({ enabled: true, jobs: [] });
+      if (url.pathname === pzuPath) {
+        if (request.method() === "GET") return json({ enabled: true, jobs: pzuStatus ? [{ id: pzuId, status: pzuStatus }] : [] });
+        assert.equal(request.headers()["x-csrf-token"], csrfToken);
+        assert.match(request.postDataJSON().requestKey, /^[\da-f-]{36}$/i);
+        pzuStatus = "paused";
+        return json({ id: pzuId, status: "queued" }, 202);
+      }
+      if (url.pathname === `${pzuPath}/${pzuId}/resume`) {
+        assert.equal(request.headers()["x-csrf-token"], csrfToken);
+        pzuStatus = "ready";
+        return json({ id: pzuId, status: "queued" }, 202);
+      }
+      if (url.pathname === `${pzuPath}/${pzuId}`) return json({
+        id: pzuId, status: pzuStatus, reason: pzuStatus === "paused" ? "portal_unavailable" : null,
+        total: 2, processed: pzuStatus === "ready" ? 2 : 1, exported: pzuStatus === "ready" ? 1 : 0,
+        skipped: [{ ordinal: 2, registration: "TEST 2612", status: "incomplete", fields: ["engineCapacity"] }],
+      });
+      if (url.pathname === `${pzuPath}/${pzuId}/workbook`) return download("pojazdy-pzu.xlsx");
+      if (url.pathname === detailPath) return json({
+        ...lead(1),
+        snapshots: [newestVehicleResult],
+        vehicleResults: [olderVehicleResult, newestVehicleResult],
+        sourceRows: [{ rowNumber: 2, companyName: "Firma źródłowa", nip: "1234567890", regon: "123456789" }],
+      });
+      if (url.pathname === `${detailPath}/snapshots/${newestVehicleResult.runId}/vehicles`) return json({
+        items: [{ sourceOrdinal: 1, registration: "TEST 2611", make: "Ford", model: "Transit", group: "Dostawczy", insurer: "Ubezpieczyciel testowy", coverageFrom: "2025-11-13", coverageTo: "2026-11-12" }],
+      });
+      if (url.pathname === `${detailPath}/snapshots/${olderVehicleResult.runId}/vehicles`) {
+        olderVehicleRequests += 1;
+        return olderVehicleRequests === 1 ? json({ message: "Nie udało się pobrać pojazdów." }, 500) : json({ items: [] });
+      }
       if (url.pathname === "/api/leads/allocation-summary") {
         const scope = url.searchParams.get("resultSetId");
         summaryScopes.push(scope);
-        return role === "manager" || role === "admin"
-          ? json({ availableCount: scope === alternateResultSetId ? alternateAvailableCount : availableCount, resultSetId: scope, checkedAt: "2026-10-12T08:00:00.000Z" })
-          : json({ message: "Forbidden" }, 403);
+        return json({ availableCount: scope === alternateResultSetId ? alternateAvailableCount : availableCount, resultSetId: scope, checkedAt: "2026-10-12T08:00:00.000Z" });
       }
       if (url.pathname === "/api/leads" && request.method() === "GET") {
         const items = Array.from({ length: 25 }, (_, index) => lead(index + 1, url.searchParams.get("scope") === "mine" ? employeeId : null));
-        return json({ items, nextCursor: null });
+        return json({ items, nextCursor: "next-page-cursor", previousCursor: null, summary: {
+          scopeTotal: 80, matchingTotal: 80,
+          byContactStatus: { not_contacted: 80, contacted: 0, callback_requested: 0, offer_accepted: 0, not_interested: 0, unreachable: 0 },
+          checkedAt: "2026-10-12T08:00:00.000Z",
+        } });
       }
       if (url.pathname === "/api/leads/allocations" && request.method() === "POST") {
         const body = request.postDataJSON();
@@ -109,9 +160,10 @@ async function main() {
     });
 
     await page.goto(`${base}/results/oc-policy-verification?resultSetId=${resultSetId}`);
-    await page.getByRole("heading", { name: "Wyniki automatyzacji OC" }).waitFor({ state: "visible" });
+    await page.getByRole("heading", { name: "Pula firm" }).waitFor({ state: "visible" });
+    await page.getByRole("link", { name: "Pula firm", exact: true }).waitFor({ state: "visible" });
     await page.getByText("Dostępne do przydziału: 80", { exact: false }).waitFor({ state: "visible" });
-    await page.getByText("25 na stronie", { exact: true }).waitFor({ state: "visible" });
+    await page.getByText("80 w wybranym zakresie", { exact: true }).waitFor({ state: "visible" });
     await page.getByLabel("Odbiorca").selectOption(employeeId);
     await page.getByLabel("Liczba leadów").fill("81");
     assert.equal(await page.getByRole("button", { name: "Sprawdź przydział" }).isDisabled(), true,
@@ -160,29 +212,87 @@ async function main() {
     assert.equal(allocationRequests.length, 3, "returning from a refreshed preview still does not write an allocation");
 
     role = "operator";
+    await page.goto(`${base}/results/oc-policy-verification?scope=pool&resultSetId=${resultSetId}&page=2`);
+    await page.waitForURL(`${base}/my-results?scope=mine&resultSetId=${resultSetId}`);
+    await page.getByRole("link", { name: "Moje firmy", exact: true }).waitFor({ state: "visible" });
+    assert.equal(await page.getByRole("link", { name: "Pula firm", exact: true }).count(), 0, "desktop operator navigation omits the pool");
+    await page.goto(`${base}/results`);
+    await page.waitForURL(`${base}/my-results`);
+    assert.equal(apiCalls.some((call) => call.path === "/api/leads" && call.role === "operator" && call.scope === "pool"), false,
+      "operator redirects before requesting the pool");
+
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${base}/my-results`);
-    await page.getByRole("heading", { name: "Moje wyniki" }).waitFor({ state: "visible" });
-    assert.equal(await page.locator(".lead-allocation").count(), 0, "operator never sees the assignment form");
+    await page.getByRole("heading", { name: "Moje firmy" }).waitFor({ state: "visible" });
+    assert.equal(await page.locator(".lead-allocation").count(), 1, "operator can transfer leads from their own pool");
+    const toolbar = await page.locator(".gold-toolbar").elementHandle();
     await page.getByRole("button", { name: "Otwórz menu nawigacji" }).click();
-    await page.getByRole("dialog", { name: "Nawigacja" }).getByRole("link", { name: "Moje korekty" }).click();
+    const operatorMenu = page.getByRole("dialog", { name: "Nawigacja" });
+    await operatorMenu.getByRole("link", { name: "Powiadomienia", exact: true }).click();
+    await page.getByRole("heading", { name: "Powiadomienia", exact: true }).waitFor();
+    assert.equal(await page.locator(".gold-toolbar").evaluate((current, previous) => current === previous, toolbar), true,
+      "the toolbar stays mounted while navigating from My Companies to Notifications");
+    await page.getByRole("button", { name: "Otwórz menu nawigacji" }).click();
+    await operatorMenu.getByRole("link", { name: "Moje firmy", exact: true }).click();
+    await page.getByRole("heading", { name: "Moje firmy", exact: true }).waitFor();
+    assert.equal(await page.locator(".gold-toolbar").evaluate((current, previous) => current === previous, toolbar), true,
+      "returning to My Companies keeps the same toolbar");
+    await toolbar.dispose();
+    await page.getByRole("button", { name: "Otwórz menu nawigacji" }).click();
+    await operatorMenu.getByRole("link", { name: "Moje firmy", exact: true }).waitFor();
+    assert.equal(await operatorMenu.getByRole("link", { name: "Pula firm", exact: true }).count(), 0, "mobile operator navigation omits the pool");
+    await operatorMenu.getByRole("link", { name: "Moje korekty" }).click();
     await page.getByRole("heading", { name: "Moje propozycje korekt" }).waitFor({ state: "visible" });
     assert.equal(await page.locator(".admin-rail").count(), 0, "the review route keeps the shared shell on mobile");
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "mobile review route has no horizontal page overflow");
-    assert.equal(apiCalls.some((call) => call.path === "/api/leads/allocation-summary" && call.method === "GET" && call.role === "operator"), false,
-      "operator never requests manager-only pool availability");
+    assert.equal(apiCalls.some((call) => call.path === "/api/leads/allocation-summary" && call.method === "GET" && call.role === "operator"), true,
+      "operator requests their personal pool availability");
     role = "manager";
     alternateAvailableCount = 0;
     noRecipients = true;
     await page.goto(`${base}/results/oc-policy-verification?resultSetId=${alternateResultSetId}`);
-    await page.getByText("W tym zakresie nie ma teraz wolnych leadów.").waitFor({ state: "visible" });
-    await page.getByText("Brak aktywnych pracowników lub menedżerów do przydziału.").waitFor({ state: "visible" });
+    await page.getByText("W tym zakresie nie ma teraz leadów do przekazania.").waitFor({ state: "visible" });
+    await page.getByText("Brak innych aktywnych osób z dostępem do wyników OC.").waitFor({ state: "visible" });
     assert.equal(await page.getByRole("button", { name: "Sprawdź przydział" }).isDisabled(), true,
       "empty pool and absent recipients block the review step");
     assert.equal(allocationRequests.length, 3, "empty state never mutates the allocation pool");
-    assert.ok(summaryScopes.every((scope) => scope === resultSetId || scope === alternateResultSetId), "each availability read stays within the selected result set");
+    assert.ok(summaryScopes.every((scope) => scope === null || scope === resultSetId || scope === alternateResultSetId), "availability reads use the selected result set or the complete personal pool");
+    await page.goto(`${base}/leads/${lead(1).id}`);
+    await page.getByRole("heading", { name: "Firma testowa 1" }).waitFor();
+    for (const selector of [".lead-queue-navigation", ".lead-status-readonly", ".lead-source-list article"]) {
+      assert.equal(await page.locator(selector).evaluate((element) => getComputedStyle(element).backgroundColor), "rgb(247, 246, 242)", `${selector} has a light background`);
+    }
+    assert.equal(await page.locator(".lead-source-list strong").evaluate((element) => getComputedStyle(element).color), "rgb(37, 35, 30)");
+    const vehicles = page.getByRole("region", { name: "Pojazdy w wynikach tego importu" });
+    const resultDate = vehicles.getByRole("combobox", { name: "Wybierz datę wyniku" });
+    await vehicles.getByText("TEST 2611", { exact: true }).waitFor();
+    assert.equal(await resultDate.inputValue(), newestVehicleResult.runId, "the newest result is visible without opening a date");
+    assert.equal(await vehicles.getByRole("status").textContent(), "Pozycje OC: 1", "the count comes from the filtered result");
+    assert.equal(olderVehicleRequests, 0, "older results are loaded on selection");
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "vehicle results fit on mobile");
+    await resultDate.selectOption(olderVehicleResult.runId);
+    await vehicles.getByRole("alert").filter({ hasText: "Nie udało się pobrać pojazdów." }).waitFor();
+    assert.equal(await vehicles.getByText("TEST 2611", { exact: true }).count(), 0, "switching dates clears the previous result");
+    await vehicles.getByRole("button", { name: "Spróbuj ponownie" }).click();
+    await vehicles.getByText("Brak pojazdów spełniających kryterium daty zakończenia OC.").waitFor();
+    await resultDate.selectOption(newestVehicleResult.runId);
+    await vehicles.getByText("TEST 2611", { exact: true }).waitFor();
+    const basicDownload = page.waitForEvent("download");
+    await vehicles.getByRole("button", { name: "Eksport podstawowy", exact: true }).click();
+    assert.equal((await basicDownload).suggestedFilename(), "pojazdy-podstawowy.xlsx");
+    await vehicles.getByRole("button", { name: "Eksport PZU", exact: true }).click();
+    await vehicles.getByText(/Wstrzymano.*eAgent/).waitFor();
+    await page.reload();
+    await vehicles.getByRole("button", { name: "Wznów eksport PZU" }).click();
+    const pzuLink = vehicles.getByRole("link", { name: "Pobierz XLSX PZU (1)" });
+    await pzuLink.waitFor();
+    await vehicles.getByText("Pominięte pozycje (1)").click();
+    await vehicles.getByText(/TEST 2612.*pojemność silnika/).waitFor();
+    const pzuDownload = page.waitForEvent("download");
+    await pzuLink.click();
+    assert.equal((await pzuDownload).suggestedFilename(), "pojazdy-pzu.xlsx");
     assert.deepEqual(pageErrors, [], "no browser runtime errors");
-    console.log("lead-ui-smoke: passed scoped availability, preview without mutation, uncertain-response replay, role navigation and mobile layout; API fixtures are synthetic");
+    console.log("lead-ui-smoke: passed scoped availability, preview without mutation, uncertain-response replay, role navigation, dated vehicle results and mobile layout; API fixtures are synthetic");
   } finally {
     await browser?.close();
     if (server.exitCode === null) {

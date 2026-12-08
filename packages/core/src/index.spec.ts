@@ -104,9 +104,9 @@ test("data w Warszawie jest niezależna od strefy serwera", () => {
   assert.equal(todayInWarsaw(new Date("2026-09-28T22:30:00Z")), "2026-09-29");
 });
 
-test("nazwa eksportu zawiera osobę decyzyjną i usuwa znaki niedozwolone", () => {
-  assert.equal(exportFileName("012345678", "Firma / Transport: A"), "Firma _ Transport_ A_012345678.xlsx");
-  assert.equal(exportFileName("012345678", "Firma"), "Firma_012345678.xlsx");
+test("nazwa eksportu kończy się nazwą firmy i usuwa znaki niedozwolone", () => {
+  assert.equal(exportFileName("012345678", "Firma / Transport: A"), "012345678_Firma _ Transport_ A.xlsx");
+  assert.equal(exportFileName("012345678", "Firma"), "012345678_Firma.xlsx");
   assert.throws(() => exportFileName("012345678", " "), /EXPORT_NAME_INCOMPLETE/);
   assert.throws(() => exportFileName("bad-regon", "Firma"), /EXPORT_REGON_INVALID/);
 });

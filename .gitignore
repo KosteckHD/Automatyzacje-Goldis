@@ -2,15 +2,28 @@
 .env.*
 !.env.example
 !.env.windows.example
+!.env.production.example
 docs/*.xlsx
 playwright/.auth/
 node_modules/
 .next/
 .npm-cache/
 .docker-config/
+.goldis-local-secrets/
 dist/
 coverage/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.tsbuildinfo
 *.log
 uploads/
 exports/
 worker-profiles/
+
+# Local UI preview server metadata includes a runtime token.
+apps/web/.impeccable/live/
+
+# Local scans, downloaded tools and private diagnostic snapshots.
+output/
+.git-backups/

@@ -10,11 +10,21 @@ import {
 import type { Transaction } from "sequelize";
 import { AuditService } from "../audit/public";
 import { applyPasswordChange, hashPassword, passwordPolicyFailure, type SessionPrincipal } from "../auth";
-import { runConfirmedPrivilegedAction } from "../privileged-actions/public";
+import {
+  PRIVILEGED_ACTION_PERSISTENCE,
+  type PrivilegedActionPersistence,
+  runConfirmedPrivilegedAction,
+} from "../privileged-actions/public";
 import { TeamRepository } from "./team.repository";
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const toolId = "oc-policy-verification";
+const commissionToolId = "commission-comparison";
+function managedTool(value: unknown): string {
+  if (value === undefined || value === toolId) return toolId;
+  if (value === commissionToolId) return commissionToolId;
+  throw new BadRequestException("Nieprawidłowa automatyzacja");
+}
 
 function strictObject(value: unknown, allowed: readonly string[]): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value))
@@ -36,6 +46,7 @@ export class TeamService {
   constructor(
     @Inject(AuditService) private readonly audit: AuditService,
     @Inject(TeamRepository) private readonly repository: TeamRepository,
+    @Inject(PRIVILEGED_ACTION_PERSISTENCE) private readonly privilegedActionPersistence: PrivilegedActionPersistence,
   ) {}
 
   private async lockManagerChanges(
@@ -152,6 +163,7 @@ export class TeamService {
               mustChangePassword: true,
             };
           },
+          this.privilegedActionPersistence,
         ),
       );
     } catch (error) {
@@ -212,6 +224,7 @@ export class TeamService {
           );
           return { userId, status, revokedSessions };
         },
+        this.privilegedActionPersistence,
       ),
     );
   }
@@ -251,11 +264,13 @@ export class TeamService {
           });
           return { userId, mustChangePassword: true, revokedSessions };
         },
+        this.privilegedActionPersistence,
       ),
     );
   }
 
-  async access(current: SessionPrincipal, userId: string) {
+  async access(current: SessionPrincipal, userId: string, requestedToolId?: string) {
+    const toolId = managedTool(requestedToolId);
     if (!uuidPattern.test(userId)) throw new BadRequestException("Nieprawidłowy identyfikator pracownika");
     const membership = await this.employeeMembership(current, userId);
     const [tool, grant] = await Promise.all([
@@ -270,14 +285,15 @@ export class TeamService {
       membershipStatus: membership.status,
       canExecute: Boolean(grant?.canExecute),
       version: grant?.version ?? 0,
-      resultsShared: membership.status === "active",
-      canDownloadResults: membership.status === "active",
+      resultsShared: toolId === "oc-policy-verification" && membership.status === "active",
+      canDownloadResults: membership.status === "active" && Boolean(grant?.canDownloadResults),
     };
   }
 
   async setAccess(current: SessionPrincipal, userId: string, input: unknown) {
     if (!uuidPattern.test(userId)) throw new BadRequestException("Nieprawidłowy identyfikator pracownika");
-    const body = strictObject(input, ["canExecute", "expectedVersion", "confirmationToken", "idempotencyKey"]);
+    const body = strictObject(input, ["toolId", "canExecute", "expectedVersion", "confirmationToken", "idempotencyKey"]);
+    const toolId = managedTool(body.toolId);
     if (
       typeof body.canExecute !== "boolean" ||
       !Number.isInteger(body.expectedVersion) ||
@@ -291,7 +307,7 @@ export class TeamService {
           actor: current,
           action: "team.user.access",
           targetId: userId,
-          payload: { canExecute: body.canExecute, expectedVersion: Number(body.expectedVersion) },
+          payload: { ...(body.toolId === undefined ? {} : { toolId }), canExecute: body.canExecute, expectedVersion: Number(body.expectedVersion) },
           token: body.confirmationToken,
           idempotencyKey: body.idempotencyKey,
           transaction,
@@ -321,6 +337,10 @@ export class TeamService {
             });
           next.canDiscover = Boolean(body.canExecute);
           next.canExecute = Boolean(body.canExecute);
+          if (toolId === commissionToolId) {
+            next.canViewResults = Boolean(body.canExecute);
+            next.canDownloadResults = Boolean(body.canExecute);
+          }
           next.grantedBy = current.userId;
           next.updatedAt = now;
           next.version = expectedVersion + 1;
@@ -333,12 +353,13 @@ export class TeamService {
               resourceType: "tool",
               resourceId: toolId,
               outcome: "succeeded",
-              metadata: { userId, afterCanExecute: next.canExecute, version: next.version },
+              metadata: { userId, afterCanExecute: next.canExecute, afterCanViewResults: next.canViewResults, afterCanDownloadResults: next.canDownloadResults, version: next.version },
             },
             transaction,
           );
           return { userId, toolId, canExecute: next.canExecute, version: next.version };
         },
+        this.privilegedActionPersistence,
       ),
     );
   }

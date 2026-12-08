@@ -17,10 +17,10 @@ test("session expiry uses the exact idle boundary and trusts only the explicit a
 });
 
 test("session service accepts only the known membership roles", () => {
-  for (const role of ["admin", "manager", "operator", "reviewer", "auditor"]) {
+  for (const role of ["admin", "manager", "operator", "reviewer"]) {
     assert.equal(isSupportedGoldisRole(role), true);
   }
-  for (const role of ["owner", "superuser", null, undefined, 1]) {
+  for (const role of ["auditor", "owner", "superuser", null, undefined, 1]) {
     assert.equal(isSupportedGoldisRole(role), false);
   }
 });

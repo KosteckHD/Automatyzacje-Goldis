@@ -43,6 +43,7 @@ const reasonLabels: Record<string, string> = {
   NIP_CHECKSUM_INVALID: "NIP ma nieprawidłową sumę kontrolną.",
   NAME_EMPTY: "Brak nazwy firmy.",
   REGON_FORMULA_NOT_ALLOWED: "Wartość REGON pochodzi z formuły i wymaga ręcznego sprawdzenia.",
+  FORMULA_NOT_ALLOWED: "Wiersz zawiera formułę i wymaga ręcznego sprawdzenia.",
 };
 const terminal = new Set(["completed", "completed_with_attention", "cancelled", "failed"]);
 const workflowTerminal = new Set(["completed", "completed_with_attention", "cancelled", "failed"]);
@@ -58,9 +59,13 @@ async function readPayload<T>(response: Response): Promise<T> {
   return payload;
 }
 
-export default function ImportPreparationPanel({ batchId, csrfToken, canStart, canDownload, onUnauthorized, onRunReadyChange }: {
+export default function ImportPreparationPanel({ batchId, csrfToken, canStart, canDownload, onUnauthorized, onRunReadyChange, onContinue }: {
   batchId: string; csrfToken: string; canStart: boolean; canDownload: boolean;
-  onUnauthorized: () => void; onRunReadyChange: (ready: boolean) => void;
+  onContinue?: () => void;
+  onUnauthorized: () => void; onRunReadyChange: (state: {
+    batchId: string; preparationId: string; revision: number; sourceFingerprint: string;
+    ready: boolean; status: "working" | "ready" | "attention";
+  } | null) => void;
 }) {
   const [preparations, setPreparations] = useState<Preparation[]>([]);
   const [workflows, setWorkflows] = useState<PreparationWorkflow[]>([]);
@@ -103,8 +108,11 @@ export default function ImportPreparationPanel({ batchId, csrfToken, canStart, c
   }, [batchId, onUnauthorized]);
 
   useEffect(() => {
-    onRunReadyChange(runReady);
-  }, [onRunReadyChange, runReady]);
+    if (!selected) { onRunReadyChange(null); return; }
+    const status = active ? "working" : runReady ? "ready" : "attention";
+    onRunReadyChange({ batchId, preparationId: selected.preparationId, revision: selected.revision,
+      sourceFingerprint: selected.sourceFingerprint, ready: runReady, status });
+  }, [batchId, onRunReadyChange, selected?.preparationId, selected?.revision, selected?.sourceFingerprint, active, runReady]);
 
   useEffect(() => {
     let activeEffect = true;
@@ -214,12 +222,12 @@ export default function ImportPreparationPanel({ batchId, csrfToken, canStart, c
 
   return <section className="result-section import-preparation" aria-labelledby="import-preparation-title">
     <div className="section-head">
-      <div><p className="eyebrow">KONTROLA PRZED STARTEM</p><h2 id="import-preparation-title">Przygotowanie i deduplikacja</h2></div>
+      <div><h2 id="import-preparation-title">Sprawdzenie listy firm</h2></div>
       {selected && <span className={`preparation-status preparation-status--${selected.status}`}>{statusLabels[selected.status] ?? selected.status}</span>}
     </div>
-    <p>System analizuje cały import, sprawdza identyfikatory i wskazuje powtórzone firmy. Oryginalne wiersze pozostają w Excelu i w historii; duplikat jest pomijany wyłącznie w zestawie roboczym.</p>
+    <p>Sprawdzamy dane firm i pomijamy powtórzenia, żeby tej samej firmy nie sprawdzać dwa razy.</p>
 
-    {canStart && <div className="preparation-actions">
+    {canStart && (!selected?.sealedAt || active) && <div className="preparation-actions">
       <button type="button" onClick={() => void startPreparation()} disabled={busy || !csrfToken || Boolean(active)}>
         {busy ? "Zapisywanie…" : active ? "Przygotowanie trwa" : newest ? "Utwórz nową rewizję przygotowania" : "Sprawdź i przygotuj import"}
       </button>
@@ -235,28 +243,32 @@ export default function ImportPreparationPanel({ batchId, csrfToken, canStart, c
     </div>}
     {selected && <>
       <dl className="preparation-counts">
-        <div><dt>Gotowe</dt><dd>{selected.counts.ready.toLocaleString("pl-PL")}</dd></div>
-        <div><dt>Duplikaty do pominięcia</dt><dd>{selected.counts.duplicates.toLocaleString("pl-PL")}</dd></div>
+        <div><dt>Firmy gotowe do sprawdzenia</dt><dd>{selected.counts.ready.toLocaleString("pl-PL")}</dd></div>
+        <div><dt>Powtórzone firmy</dt><dd>{selected.counts.duplicates.toLocaleString("pl-PL")}</dd></div>
         <div><dt>Do kontroli</dt><dd>{selected.counts.review.toLocaleString("pl-PL")}</dd></div>
-        <div><dt>Brak NIP i REGON</dt><dd>{selected.counts.skippedNoIdentifiers.toLocaleString("pl-PL")}</dd></div>
-        <div><dt>REGON do ustalenia</dt><dd>{selected.counts.waitingRegistry.toLocaleString("pl-PL")}</dd></div>
+        <div><dt>Bez NIP i REGON</dt><dd>{selected.counts.skippedNoIdentifiers.toLocaleString("pl-PL")}</dd></div>
+        <div><dt>Brak REGON, jest NIP</dt><dd>{selected.counts.waitingRegistry.toLocaleString("pl-PL")}</dd></div>
       </dl>
+      {runReady && <div className="preparation-next"><div><strong>Lista jest gotowa</strong><p>W następnym kroku wybierzesz firmy do sprawdzenia. Pozostałe wiersze zostaną pominięte i nadal będą dostępne w imporcie.</p></div>{onContinue && <button type="button" onClick={onContinue}>Wybierz firmy <span aria-hidden="true">→</span></button>}</div>}
+      {selected.sealedAt && <details className="preparation-options" open={workflowActive || undefined}><summary>Więcej opcji</summary>
       {canDownload && selected.sealedAt && <p className="preparation-message">
         <a className="download-link" href={`/api/imports/${batchId}/preparations/${selected.preparationId}/export`}>
-          Pobierz Excel z zestawem roboczym i mapą decyzji · rewizja {selected.revision}
+          Pobierz wyniki sprawdzenia w Excelu
         </a>
       </p>}
       {selected.status === "failed" && <p className="preparation-message preparation-message--warning" role="alert">
         Przygotowanie nie zostało zamknięte ({selected.errorCode ?? "błąd przetwarzania"}). Sprawdź, czy dane nie zmieniły się w trakcie analizy, i uruchom nową rewizję.
       </p>}
       {selected.counts.waitingRegistry > 0 && selected.sealedAt && <p className="preparation-message preparation-message--warning">
-        Część wierszy ma poprawny NIP, ale nie ma REGON-u. Możesz uruchomić pełny proces: lookup rejestru, oczekiwanie na jego wynik i ponowną analizę całego importu.
+        Dla firm z NIP-em bez REGON-u możesz spróbować znaleźć brakujące numery w rejestrze. Ten krok jest opcjonalny.
       </p>}
       {canStart && selected.sealedAt && selected.counts.waitingRegistry > 0 && selected.preparationId === newest?.preparationId && <div className="preparation-actions">
         <button type="button" onClick={() => void startWorkflow()} disabled={busy || active || !csrfToken}>
-          {busy ? "Zapisywanie…" : "Uruchom lookup REGON i ponowną analizę"}
+          {busy ? "Zapisywanie…" : "Znajdź brakujące numery REGON"}
         </button>
       </div>}
+      {canStart && !active && <button className="preparation-secondary" type="button" onClick={() => void startPreparation()} disabled={busy || !csrfToken}>Sprawdź listę ponownie</button>}
+      </details>}
       {latestWorkflow && <div className="preparation-workflow" aria-live="polite">
         <div className="section-head"><div><p className="eyebrow">AUTOMATYZACJA IMPORTU</p><strong>{workflowStatusLabels[latestWorkflow.status] ?? latestWorkflow.status}</strong></div>
           {workflowActive && canStart && <button className="preparation-secondary" type="button" onClick={() => void cancelWorkflow()} disabled={busy || !csrfToken}>Anuluj cały proces</button>}
@@ -269,10 +281,8 @@ export default function ImportPreparationPanel({ batchId, csrfToken, canStart, c
       {selected.counts.duplicates > 0 && selected.sealedAt && <p className="preparation-message">
         Każdy duplikat ma wskazany numer pełniejszego wiersza. Automatyzacja zachowa reprezentanta; dane źródłowe nie są kasowane.
       </p>}
-      {runReady && <p className="preparation-message preparation-message--ready" role="status">
-        Ta rewizja jest zamknięta. Możesz przejść do podglądu uruchomienia; wiersze do kontroli, duplikaty i rekordy bez REGON-u zostaną pominięte.
-      </p>}
       {selected.sealedAt && <>
+        <h3 className="preparation-list-heading">Lista firm <span>Sprawdź szczegóły lub wybierz filtr</span></h3>
         <div className="preparation-row-tools">
           <label>Wyniki<select value={filter} onChange={(event) => { setFilter(event.target.value); setPage(1); }}>
             <option value="">Wszystkie</option><option value="ready">Gotowe</option><option value="duplicate">Duplikaty</option>

@@ -36,21 +36,21 @@ export type WorkbookArchiveLimits = Readonly<{
 export const defaultWorkbookArchiveLimits: WorkbookArchiveLimits = {
   maxEntries: 512,
   maxCompressedBytes: 16 * 1024 * 1024,
-  maxUncompressedBytes: 64 * 1024 * 1024,
-  maxXmlBytes: 32 * 1024 * 1024,
+  maxUncompressedBytes: 128 * 1024 * 1024,
+  maxXmlBytes: 96 * 1024 * 1024,
   maxExpansionRatio: 100,
   maxSheets: 10,
-  maxRows: 40_000,
-  maxCells: 800_000,
-  maxXmlNodes: 2_000_000,
+  maxRows: 100_000,
+  maxCells: 2_500_000,
+  maxXmlNodes: 8_000_000,
   maxCellText: 32 * 1024,
-  maxDurationMs: 10_000,
+  maxDurationMs: 90_000,
   maxMergedRanges: 5_000,
   maxMergedCells: 10_000,
   maxColumnDefinitions: 256,
   maxExpandedColumns: 64_000,
   maxExpandedColumnsPerSheet: 16_384,
-  maxRowIndex: 40_000,
+  maxRowIndex: 100_000,
 };
 
 type CentralEntry = Readonly<{
@@ -333,7 +333,6 @@ export async function validateWorkbookArchive(
             sharedStringDepth += 1;
             sharedStringLength = 0;
           }
-          if (local === "f") xmlInvalid = true;
           if (local === "relationship" && String(tag.attributes.TargetMode ?? "").toLowerCase() === "external")
             xmlInvalid = true;
           if (rowCount > limits.maxRows || cellCount > limits.maxCells || stringCount > limits.maxCells) {

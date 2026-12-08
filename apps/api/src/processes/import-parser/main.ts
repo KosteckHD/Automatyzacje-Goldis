@@ -6,7 +6,7 @@ import { loadImportParserRuntimeConfig } from "../../infrastructure/config";
 
 const maxInputBytes = 16 * 1024 * 1024;
 const maxOutputBytes = 64 * 1024 * 1024;
-const parseTimeoutMs = 60_000;
+const parseTimeoutMs = 240_000;
 
 export type ImportParserServerOptions = Readonly<{
   secret: string;
@@ -75,7 +75,7 @@ export function createImportParserServer(options: ImportParserServerOptions): Se
     let inputLength = 0;
     let inputTooLarge = false;
     let child: ChildProcessWithoutNullStreams | null = null;
-    let childStdout = Buffer.alloc(0);
+    const outputChunks: Buffer[] = [];
     const releaseIfDone = () => {
       if (!released && childClosed) {
         released = true;
@@ -123,7 +123,7 @@ export function createImportParserServer(options: ImportParserServerOptions): Se
       const input = Buffer.concat(chunks, inputLength);
       childClosed = false;
       try {
-        const spawned = spawnChild(process.execPath, ["--max-old-space-size=512", childPath], {
+        const spawned = spawnChild(process.execPath, ["--max-old-space-size=1536", childPath], {
           stdio: ["pipe", "pipe", "pipe"],
           windowsHide: true,
           env: { NODE_ENV: "production" },
@@ -144,7 +144,7 @@ export function createImportParserServer(options: ImportParserServerOptions): Se
           failRequest(503, "IMPORT_PARSER_UNAVAILABLE");
           return;
         }
-        childStdout = Buffer.concat([childStdout, value], outputLength);
+        outputChunks.push(value);
       });
       spawned.once("error", () => {
         if (!disconnected) respond(response, 503, { errorCode: "IMPORT_PARSER_UNAVAILABLE" });
@@ -154,6 +154,7 @@ export function createImportParserServer(options: ImportParserServerOptions): Se
         if (timer) clearTimeout(timer);
         if (activeChild === spawned) activeChild = null;
         if (disconnected) { releaseIfDone(); return; }
+        const childStdout = Buffer.concat(outputChunks, outputLength);
         if (code !== 0) {
           let parsed: unknown;
           try { parsed = JSON.parse(childStdout.toString("utf8")); } catch { parsed = null; }
@@ -179,7 +180,7 @@ export function createImportParserServer(options: ImportParserServerOptions): Se
       spawned.stdin.end(input);
     });
   });
-  server.requestTimeout = 75_000;
+  server.requestTimeout = 250_000;
   server.headersTimeout = 15_000;
 
   server.on("close", () => activeChild?.kill("SIGKILL"));

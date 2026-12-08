@@ -16,6 +16,19 @@ const uuidLike = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/gi;
 const windowsAbsolutePath = /(^|[\s("'=])(?:[A-Za-z]:[\\/]|\\\\[^\\/\s]+\\[^\\/\s]+\\)[^\r\n"'<>]*/g;
 const posixAbsolutePath = /(^|[\s("'=])\/(?!\/)(?:[^\s/"'<>]+\/)*[^\s/"'<>]*/g;
 const privateField = /pesel|path|storagekey|artifactroot/i;
+const routeUuid = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
+const safeInternalHref = new RegExp(
+  `^(?:/tools/oc-policy-verification\\?resultSetId=${routeUuid}&step=results|/(?:imports|submissions)/${routeUuid})$`,
+  "i",
+);
+const publicDigestFields = new Set([
+  "sha256",
+  "sourceFingerprint",
+  "selectionFingerprint",
+  "snapshotFingerprint",
+  "snapshotSha256",
+  "resultSha256",
+]);
 
 function maskPeselsOutsideUuids(value: string): string {
   let result = "";
@@ -58,7 +71,8 @@ export function sanitizePublicFileName(value: string, fallback = "plik.xlsx"): s
 /** Removes sensitive fields and masks sensitive/path-like values from public JSON. */
 export function sanitizePublicOutput<T>(value: T, keyHint = ""): T {
   if (typeof value === "string") {
-    if (keyHint === "sha256" && /^[0-9a-f]{64}$/i.test(value)) return value as T;
+    if (publicDigestFields.has(keyHint) && /^[0-9a-f]{64}$/i.test(value)) return value as T;
+    if (keyHint === "href" && safeInternalHref.test(value)) return value as T;
     return (keyHint === "phone" ? sanitizePublicPhone(value) : sanitizePublicText(value)) as T;
   }
   if (!value || typeof value !== "object" || value instanceof Date || value instanceof Uint8Array) return value;

@@ -1,0 +1,262 @@
+.content {
+  --dashboard-dark: #17171d;
+  --dashboard-dark-text: #f2eee5;
+  --dashboard-dark-muted: #c8c2b7;
+  --dashboard-dark-border: #6d6a72;
+  --dashboard-gold-highlight: #f2d889;
+  --dashboard-focus: var(--color-gold-hover);
+  --dashboard-radius: var(--radius-modal);
+  max-width: 1370px;
+  margin-inline: auto;
+  padding: 40px 42px 56px;
+  line-height: 1.45;
+}
+
+.heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  margin-bottom: 24px;
+}
+
+.heading h1 {
+  margin: 0;
+  font-size: 2.375rem;
+  font-weight: 750;
+  line-height: 1.12;
+  letter-spacing: -.03em;
+}
+
+.content h2 {
+  margin: 0;
+  font-size: 1.375rem;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -.02em;
+}
+
+.content .newCheck,
+.content .openQueue,
+.content .allCompanies {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  font-weight: 700;
+  transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease;
+}
+
+.content .newCheck {
+  border-color: var(--color-border);
+  background: var(--color-surface);
+}
+
+.content .newCheck:hover {
+  border-color: var(--color-gold-hover);
+  background: var(--color-surface-raised);
+}
+
+.overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  gap: 20px;
+}
+
+.queue {
+  --dashboard-focus: var(--color-gold);
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 28px 32px;
+  border-radius: var(--dashboard-radius);
+  background: var(--dashboard-dark);
+  color: var(--dashboard-dark-text);
+}
+
+.queueCount {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 14px 0 12px;
+  color: var(--dashboard-dark-muted);
+}
+
+.queueCount strong {
+  color: var(--dashboard-dark-text);
+  font-size: 3.75rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.04em;
+  line-height: 1;
+  overflow-wrap: anywhere;
+}
+
+.queueProgress {
+  appearance: none;
+  align-self: stretch;
+  width: 100%;
+  height: 6px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 3px;
+  background: var(--dashboard-dark-border);
+  color: var(--color-gold);
+}
+
+.queueProgress::-webkit-progress-bar { background: var(--dashboard-dark-border); }
+.queueProgress::-webkit-progress-value { background: var(--color-gold); }
+.queueProgress::-moz-progress-bar { background: var(--color-gold); }
+
+.emptyQueue {
+  margin: 12px 0 0;
+  color: var(--dashboard-dark-muted);
+}
+
+.queueActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: auto;
+  padding-top: 24px;
+}
+
+.content .openQueue {
+  background: var(--color-gold);
+  color: var(--color-text);
+}
+
+.content .openQueue:hover { background: var(--dashboard-gold-highlight); }
+.content .allCompanies { border-color: var(--dashboard-dark-border); }
+.content .allCompanies:hover { border-color: var(--color-gold); }
+
+.inbox,
+.toolLinks,
+.teamMetrics {
+  min-width: 0;
+  border: 1px solid var(--color-border);
+  border-radius: var(--dashboard-radius);
+  background: var(--color-surface);
+}
+
+.inbox {
+  display: flex;
+  flex-direction: column;
+  padding: 26px 20px 12px;
+}
+
+.inbox h2 {
+  margin: 0 8px 12px;
+}
+
+.rowLink {
+  display: grid;
+  min-width: 0;
+  min-height: 76px;
+  grid-template-columns: 40px minmax(0, 1fr) 20px;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 8px;
+  border-radius: var(--radius-control);
+  transition: background-color var(--motion-fast) ease;
+}
+
+.rowLink:hover { background: var(--color-surface-raised); }
+
+.inbox .rowLink + .rowLink {
+  border-top: 1px solid var(--color-border);
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+.rowIcon {
+  display: grid;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  border-radius: var(--radius-control);
+  background: var(--color-surface-raised);
+  color: var(--color-attention);
+}
+
+.rowCopy { display: grid; gap: 2px; }
+.rowCopy strong { font-weight: 700; }
+.rowCopy > span { color: var(--color-text-muted); font-size: var(--type-small); }
+.rowArrow { display: flex; color: var(--color-text-muted); }
+
+.tools,
+.team { margin-top: 32px; }
+.tools h2,
+.team h2 { margin-bottom: 12px; }
+.toolLinks { display: flex; padding: 8px; }
+.toolLinks .rowLink { flex: 1 1 0; padding-inline: 16px; }
+.toolLinks .rowLink + .rowLink {
+  border-left: 1px solid var(--color-border);
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+}
+
+.teamMetrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 0;
+}
+
+.teamMetrics > div { padding: 16px 24px; }
+.teamMetrics > div + div { border-inline-start: 1px solid var(--color-border); }
+.teamMetrics dt { color: var(--color-text-muted); }
+.teamMetrics dd {
+  margin: 2px 0 0;
+  font-size: 1.625rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.content a:focus-visible {
+  outline: 2px solid var(--dashboard-focus);
+  outline-offset: 2px;
+}
+
+@media (max-width: 1050px) {
+  .content { padding-inline: 24px; }
+  .overview { grid-template-columns: 1fr; gap: 16px; }
+}
+
+@media (max-width: 560px) {
+  .content { padding: 24px 16px 40px; }
+  .heading { margin-bottom: 20px; }
+  .heading h1 { font-size: 2rem; }
+  .queue { padding: 24px 20px; }
+  .queueCount strong { font-size: 3rem; }
+  .inbox { padding: 20px 12px 8px; }
+  .tools,
+  .team { margin-top: 24px; }
+  .teamMetrics { grid-template-columns: 1fr; }
+  .teamMetrics > div {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 16px;
+  }
+  .teamMetrics > div + div { border-inline-start: 0; border-top: 1px solid var(--color-border); }
+  .toolLinks { flex-direction: column; }
+  .toolLinks .rowLink { padding-inline: 8px; }
+  .toolLinks .rowLink + .rowLink {
+    border-top: 1px solid var(--color-border);
+    border-left: 0;
+    border-radius: 0 0 var(--radius-control) var(--radius-control);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .content a { transition: none; }
+}

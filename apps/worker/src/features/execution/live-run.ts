@@ -5,7 +5,6 @@ import { createAuthChallenge, fingerprintPortalAccount, invalidateUncertainAuthC
 import { BrowserSession, type Portal } from "../../infrastructure/browser/browser";
 import { OneTimeCodeInbox } from "../authentication/code-inbox";
 import { CompensaFormAssistant } from "../../portals/compensa/compensa-form";
-import { CompensaClientChoice } from "../../portals/compensa/compensa-client-choice";
 import { PgCompensaOfferCheckpointStore } from "../../portals/compensa/compensa-offer-checkpoint";
 import { CompensaOfferSaver } from "../../portals/compensa/compensa-offer-saver";
 import { CompensaPortalSession } from "../../portals/compensa/compensa-session";
@@ -74,18 +73,12 @@ export class LiveRunProcessor {
       selectors: config.compensa.session,
       beforeAction: () => this.beforePortalAction("compensa"),
     });
-    const gates = new PgPortalActionGate(pool, () => this.beforePortalAction("compensa", true));
+    const gates = new PgPortalActionGate(pool, () => this.beforePortalAction("compensa", true), () => this.currentLease);
     const checkpoints = new PgCompensaOfferCheckpointStore(pool, () => new Date(), () => this.currentLease);
     this.everest = new EverestIdentityProvider(browser, this.pzuSession, {
       selectors: config.pzu.everest,
       adapterVersion: config.pzu.adapterVersion,
       credentials: () => this.credentials("pzu"),
-      resolvePersonName: config.compensa.form.customerMatches && config.compensa.form.customerMatchSelect
-        ? (context, pesel) => new CompensaClientChoice(browser, this.compensaSession, {
-          selectors: { cards: config.compensa.form.customerMatches!, selectButton: config.compensa.form.customerMatchSelect! },
-          credentials: () => this.credentials("compensa"), beforeAction: () => this.beforePortalAction("compensa"),
-        }).resolvePersonName(context.source.effectiveRegon!, pesel)
-        : undefined,
       beforeAction: () => this.beforePortalAction("pzu", true),
     });
     this.form = new CompensaFormAssistant(browser, this.compensaSession, {
@@ -192,9 +185,11 @@ export class LiveRunProcessor {
         browserSessionId: this.dependencies.browser.sessionId,
         returnStep: portal === "pzu" ? "pzu_login" : "compensa_login",
         expiresAt,
+        lease: this.currentLease!,
       });
-    } catch {
+    } catch (error) {
       this.dependencies.inbox.invalidate(candidateId);
+      if (error instanceof Error && error.message === "RUN_EXECUTION_LEASE_LOST") throw error;
       throw new Error("AUTH_CHALLENGE_CREATE_FAILED");
     }
     if (challenge.challengeId !== candidateId) {
@@ -216,12 +211,12 @@ export class LiveRunProcessor {
         return false;
       }
       await this.assertLease();
-      if (await pauseExpiredAuthChallenge(this.dependencies.pool, challenge.challengeId)) return false;
+      if (await pauseExpiredAuthChallenge(this.dependencies.pool, challenge.challengeId, new Date(), this.currentLease!)) return false;
       const pending = await this.dependencies.pool.query<{ status: string }>(
         "SELECT status FROM automation_runs WHERE id = $1", [runId],
       );
       if (pending.rows[0]?.status === "waiting_for_sms") {
-        await invalidateUncertainAuthChallenge(this.dependencies.pool, challenge.challengeId);
+        await invalidateUncertainAuthChallenge(this.dependencies.pool, challenge.challengeId, new Date(), this.currentLease!);
       }
       return false;
     }
@@ -229,23 +224,23 @@ export class LiveRunProcessor {
       if (!await this.waitForSubmitted(challenge.challengeId, new Date(challenge.expiresAt), signal)) {
         if (signal?.aborted) return false;
         this.dependencies.inbox.invalidate(challenge.challengeId);
-        if (await pauseExpiredAuthChallenge(this.dependencies.pool, challenge.challengeId)) return false;
+        if (await pauseExpiredAuthChallenge(this.dependencies.pool, challenge.challengeId, new Date(), this.currentLease!)) return false;
         const pending = await this.dependencies.pool.query<{ status: string }>(
           "SELECT status FROM automation_runs WHERE id = $1", [runId],
         );
         if (pending.rows[0]?.status !== "waiting_for_sms") return false;
-        await invalidateUncertainAuthChallenge(this.dependencies.pool, challenge.challengeId);
+        await invalidateUncertainAuthChallenge(this.dependencies.pool, challenge.challengeId, new Date(), this.currentLease!);
         return false;
       }
       const session = portal === "pzu" ? this.pzuSession : this.compensaSession;
       await this.assertLease();
       const state = await session.submitSmsCode(code, new Date(challenge.expiresAt));
       if (state === "uncertain" || state === "session_lost") {
-        await invalidateUncertainAuthChallenge(this.dependencies.pool, challenge.challengeId);
+        await invalidateUncertainAuthChallenge(this.dependencies.pool, challenge.challengeId, new Date(), this.currentLease!);
         return false;
       }
       const outcome = await recordAuthChallengeOutcome(
-        this.dependencies.pool, challenge.challengeId, state,
+        this.dependencies.pool, challenge.challengeId, state, new Date(), this.currentLease!,
       );
       if (outcome.outcome === "attempt_limit_reached" || outcome.outcome === "expired") return false;
       // A recognized rejection opens a fresh one-time handoff inside the same MFA cycle.
@@ -326,14 +321,17 @@ export class LiveRunProcessor {
       // The intent limits entry, not subsequent stages of the same authenticated run.
       if (stage === 0 && intent === "resume_auth" && status !== "pzu_login" && status !== "compensa_login") return;
       if (["completed", "cancelled", "failed", "no_matching_policies", "identity_review", "waiting_for_manual_data"].includes(status)) return;
-      if (intent === "resume_auth" && (status === "pzu_login" || status === "compensa_login")
-        && (context.errorCode === "SMS_RETRY_QUEUED" || context.errorCode === "SMS_RETRY_REQUIRED")) {
+      if (stage === 0 && ((intent === "resume_auth" && (status === "pzu_login" || status === "compensa_login")
+        && (context.errorCode === "SMS_RETRY_QUEUED" || context.errorCode === "SMS_RETRY_REQUIRED"))
+        || (intent === "resume_review" && status === "pzu_login" && context.errorCode === "REVIEW_RETRY_QUEUED"))) {
         const portal: Portal = status === "pzu_login" ? "pzu" : "compensa";
         const session = portal === "pzu" ? this.pzuSession : this.compensaSession;
         await this.assertLease();
-        const resend = portal === "pzu" ? await session.resendSmsCodeIfAvailable() : "unavailable";
-        const reopened = resend === "unavailable" ? await session.reopenAfterSmsTimeout() : null;
-        if (resend === "error" || reopened === "waiting_for_sms" || reopened === "navigation_error"
+        // An expired MFA iframe can outlive the outer PZU/F5 login session.
+        // Restart the application entry before any new challenge so a code
+        // cannot be posted back through the stale parent document.
+        const reopened = await session.reopenAfterSmsTimeout();
+        if (reopened === "navigation_error"
           || reopened === "access_denied" || reopened === "unknown") {
           await this.repository.pauseForReview(runId, status, "waiting_for_manual_data", {
             portal, kind: "portal_error", reasonCode: "PORTAL_SESSION_EXPIRED",
@@ -341,7 +339,9 @@ export class LiveRunProcessor {
           return;
         }
         if (reopened === "login_required") session.resetLoginAttempt();
-        await this.repository.clearErrorCode(runId, status);
+        // The repository operation is fenced specifically to SMS retry codes.
+        // REVIEW_RETRY_QUEUED is cleared by the next normal state transition.
+        if (intent === "resume_auth") await this.repository.clearErrorCode(runId, status);
       }
       if (status === "awaiting_portal_adapter") {
         await this.move(runId, status, "pzu_login");
@@ -406,6 +406,10 @@ export class LiveRunProcessor {
         const safeStep = checkpoint.rows[0]?.last_safe_step;
         if (safeStep === "compensa_offer_draft_open" || safeStep === "compensa_start_intent") {
           const result = await this.form.prepareInsuredForm(context, context.identity, signal, true);
+          if (result.kind === "skipped" || result.kind === "blocked") {
+            await this.fail(runId, status, result.kind === "skipped" ? "COMPENSA_PAYER_DATA_SKIPPED" : "COMPENSA_CUSTOMER_DATA_INCOMPLETE");
+            return;
+          }
           if (result.kind === "waiting_for_sms") { if (!await this.awaitSms(runId, "compensa", signal)) return; continue; }
           if (result.kind === "identity_review") {
             await this.repository.pauseForReview(runId, status, "identity_review", {
@@ -414,10 +418,12 @@ export class LiveRunProcessor {
             return;
           }
           if (result.kind === "waiting_for_manual_data" || result.kind === "portal_error") {
-            await this.fail(runId, status, result.kind === "portal_error" ? result.errorCode : "MANUAL_DATA_REQUIRED");
+            if (result.kind === "portal_error") await this.fail(runId, status, result.errorCode);
+            else await this.repository.pauseForReview(runId, status, "waiting_for_manual_data", { portal: "compensa", kind: "portal_error", reasonCode: "MANUAL_DATA_REQUIRED", fieldCode: result.fieldCode });
             return;
           }
           if (result.kind === "cancelled") return;
+          if (result.kind === "ready_to_save" && result.identity) await this.repository.saveIdentity(runId, result.identity);
           await this.move(runId, status, "compensa_form");
           continue;
         }
@@ -448,6 +454,10 @@ export class LiveRunProcessor {
         // No checkpoint means a new case: enter Compensa Komunikacja from the home page.
         // Requiring an already open draft here prevented every fresh production run.
         const result = await this.form.prepareInsuredForm(context, context.identity, signal);
+        if (result.kind === "skipped" || result.kind === "blocked") {
+          await this.fail(runId, status, result.kind === "skipped" ? "COMPENSA_PAYER_DATA_SKIPPED" : "COMPENSA_CUSTOMER_DATA_INCOMPLETE");
+          return;
+        }
         if (result.kind === "waiting_for_sms") {
           if (!await this.awaitSms(runId, "compensa", signal)) return;
           continue;
@@ -459,7 +469,7 @@ export class LiveRunProcessor {
           return;
         }
         if (result.kind === "waiting_for_manual_data") {
-          await this.fail(runId, status, "MANUAL_DATA_REQUIRED");
+          await this.repository.pauseForReview(runId, status, "waiting_for_manual_data", { portal: "compensa", kind: "portal_error", reasonCode: "MANUAL_DATA_REQUIRED", fieldCode: result.fieldCode });
           return;
         }
         if (result.kind === "cancelled") return;
@@ -467,10 +477,12 @@ export class LiveRunProcessor {
           await this.fail(runId, status, result.errorCode);
           return;
         }
+        if (result.kind === "ready_to_save" && result.identity) await this.repository.saveIdentity(runId, result.identity);
         await this.move(runId, status, "compensa_form");
         continue;
       }
       if (status === "compensa_form") {
+        if (!context.identity || context.identity.matchMethod === "regon_unique_pesel") { await this.fail(runId, status, "INPUT_INVALID"); return; }
         const result = await this.saver.saveInsuredData(runId, signal);
         if (result.kind === "waiting_for_sms") {
           await this.move(runId, status, "compensa_login");
@@ -478,7 +490,7 @@ export class LiveRunProcessor {
           continue;
         }
         if (result.kind === "waiting_for_manual_data" || result.kind === "outcome_uncertain") {
-          await this.fail(runId, status, "OFFER_SAVE_UNCONFIRMED");
+          await this.repository.pauseForReview(runId, status, "waiting_for_manual_data", { portal: "compensa", kind: "portal_error", reasonCode: "OFFER_SAVE_UNCONFIRMED", fieldCode: result.kind === "waiting_for_manual_data" ? result.fieldCode : "OFFER_SAVE_REVIEW" });
           return;
         }
         if (result.kind === "cancelled") return;
@@ -505,7 +517,7 @@ export class LiveRunProcessor {
           continue;
         }
         if (result.kind === "waiting_for_manual_data") {
-          await this.fail(runId, status, "PORTAL_FAILURE");
+          await this.repository.pauseForReview(runId, status, "waiting_for_manual_data", { portal: "compensa", kind: "portal_error", reasonCode: "PORTAL_FAILURE", fieldCode: result.fieldCode });
           return;
         }
         if (result.kind === "portal_error") {

@@ -1,9 +1,12 @@
 .git
+.github
+.impeccable
 .env
 .env.*
 !.env.example
 .npm-cache
 .docker-config
+.goldis-local-secrets
 worker-profiles
 playwright
 staging
@@ -13,6 +16,26 @@ node_modules
 **/node_modules
 **/dist
 **/.next
-docs/*.xlsx
+docs
+drill-mikroprocesory
+security_best_practices_report.md
+*.log
 uploads
 exports
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+*.goldis-backup
+
+# Exclude local diagnostic artifacts from runtime images.
+output
+outputs
+.git-backups
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/*.tsbuildinfo
+
+# Local UI preview server metadata includes a runtime token.
+apps/web/.impeccable/live/

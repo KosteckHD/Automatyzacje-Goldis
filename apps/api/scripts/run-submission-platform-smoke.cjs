@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const { randomBytes, randomUUID } = require("node:crypto");
 const { spawn } = require("node:child_process");
 const { createServer } = require("node:net");
-const { mkdtemp, rm } = require("node:fs/promises");
+const { mkdir, mkdtemp, rm } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const { join, resolve } = require("node:path");
 
@@ -56,6 +56,7 @@ async function main() {
   const batchId = randomUUID();
   const envValues = {
     SESSION_SECRET: randomBytes(32).toString("hex"),
+    LOGIN_RATE_LIMIT_SECRET: randomBytes(32).toString("hex"),
     WORKER_AUTH_SECRET: randomBytes(32).toString("hex"),
     PUBLIC_APP_ORIGIN: webOrigin,
     API_INTERNAL_URL: apiOrigin,
@@ -76,6 +77,8 @@ async function main() {
   let app;
   let web;
   let browser;
+  let page;
+  let fixtureHeartbeat;
   let stage = "fixture";
   try {
     const tenant = await models.Tenant.findOne({ where: { slug: "goldis" } });
@@ -154,8 +157,16 @@ async function main() {
 
     stage = "api_start";
     const { AppModule } = require("../dist/composition/module");
-    app = await createHttpApplication(AppModule, { logger: false });
+    app = await createHttpApplication(AppModule, { logger: false, abortOnError: false });
     await app.listen(apiPort, "127.0.0.1");
+    const publishFixtureHeartbeat = () => models.sequelize.query(
+      `INSERT INTO worker_runtime_status (worker_id, mode, portal_config_valid, observed_at)
+       VALUES ('portal-worker', 'live', true, now())
+       ON CONFLICT (worker_id) DO UPDATE SET mode = 'live', portal_config_valid = true, observed_at = now()`,
+    );
+    await publishFixtureHeartbeat();
+    fixtureHeartbeat = setInterval(() => { void publishFixtureHeartbeat().catch(() => undefined); }, 10_000);
+    fixtureHeartbeat.unref();
 
     stage = "next_start";
     const nextBin = require.resolve("next/dist/bin/next", { paths: [resolve(__dirname, "../../web")] });
@@ -168,15 +179,18 @@ async function main() {
 
     stage = "browser_login";
     browser = await chromium.launch({ headless: true });
-    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    if (process.env.GOLDIS_E2E_ARTIFACT_DIR) await page.context().tracing.start({ screenshots: true, snapshots: true });
     const pageErrors = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
-    await page.goto(`${webOrigin}/tools/oc-policy-verification?import=${batchId}`);
+    await page.goto(`${webOrigin}/tools/oc-policy-verification?import=${batchId}&step=deduplication`);
     await page.getByRole("heading", { name: "Zaloguj się" }).waitFor({ state: "visible" });
     await page.getByLabel("Użytkownik").fill(username);
     await page.getByLabel("Hasło").fill(password);
-    await page.getByRole("button", { name: "Przejdź do panelu" }).click();
-    await page.getByRole("heading", { name: "Sprawdź wiele wierszy" }).waitFor({ state: "visible", timeout: 30_000 });
+    await page.getByRole("button", { name: "Zaloguj się", exact: true }).click();
+    await page.getByRole("button", { name: "Sprawdź i przygotuj import" }).click();
+    await page.getByText("Ta rewizja jest zamknięta.", { exact: false }).waitFor({ timeout: 60_000 });
+    await page.locator(".oc-step-rail").getByRole("link", { name: /Wybór wierszy/ }).click();
 
     stage = "enrichment_routes";
     const enrichmentJobs = await page.context().request.get(`${webOrigin}/api/imports/${batchId}/enrichment-jobs`);
@@ -185,10 +199,10 @@ async function main() {
 
     stage = "preview";
     const launcher = page.locator(".submission-launcher");
-    await launcher.getByLabel("Od wiersza (zakres partii)").fill("2");
-    await launcher.getByLabel("Do wiersza (zakres partii)").fill("3");
-    await launcher.getByRole("button", { name: "Pokaż podsumowanie" }).click();
-    await page.getByRole("heading", { name: /Podsumowanie/ }).waitFor({ state: "visible" });
+    await launcher.getByRole("checkbox", { name: "Wybierz firmę Synthetic Platform Company A, wiersz 2" }).check();
+    await launcher.getByRole("checkbox", { name: "Wybierz firmę Synthetic Platform Company B, wiersz 3" }).check();
+    await launcher.getByRole("button", { name: "Przejdź do podsumowania (2)" }).click();
+    await page.getByRole("heading", { name: /Wybrane wiersze/ }).waitFor({ state: "visible" });
     await page.getByText("Wybrane", { exact: true }).waitFor({ state: "visible" });
     assert.equal(await page.locator(".submission-counts dd").nth(0).textContent(), "2", "fullstack preview selected count");
     assert.equal(await page.locator(".submission-counts dd").nth(1).textContent(), "2", "fullstack preview ready count");
@@ -196,12 +210,25 @@ async function main() {
     assert.equal(await launcher.getByRole("button", { name: "Potwierdź i uruchom gotowe wiersze" }).isDisabled(), true);
     stage = "create_and_detail";
     await launcher.getByLabel(/Rozumiem podsumowanie/).check();
-    await launcher.getByRole("button", { name: "Potwierdź i uruchom gotowe wiersze" }).click();
+    const [submissionResponse] = await Promise.all([
+      page.waitForResponse((response) => new URL(response.url()).pathname === `/api/imports/${batchId}/run-submissions` && response.request().method() === "POST"),
+      launcher.getByRole("button", { name: "Potwierdź i uruchom gotowe wiersze" }).click(),
+    ]);
+    assert.equal(submissionResponse.status(), 201);
+    const { submissionId } = await submissionResponse.json();
+    assert.ok(submissionId);
+    const [pauseResponse] = await Promise.all([
+      page.waitForResponse((response) => new URL(response.url()).pathname === `/api/run-submissions/${submissionId}/pause` && response.request().method() === "POST"),
+      page.getByRole("button", { name: "Wstrzymaj nowe zadania" }).click(),
+    ]);
+    assert.ok(pauseResponse.ok(), "the current UI should pause the submission");
+    const [resumeResponse] = await Promise.all([
+      page.waitForResponse((response) => new URL(response.url()).pathname === `/api/run-submissions/${submissionId}/resume` && response.request().method() === "POST"),
+      page.getByRole("button", { name: "Wznów przyjmowanie zadań" }).click(),
+    ]);
+    assert.ok(resumeResponse.ok(), "the current UI should resume the same submission");
+    await page.goto(`${webOrigin}/submissions/${submissionId}`);
     await page.getByRole("heading", { name: "Stan zgłoszenia" }).waitFor({ state: "visible", timeout: 30_000 });
-    const submissionUrl = new URL(page.url());
-    const match = submissionUrl.pathname.match(/^\/submissions\/([0-9a-f-]{36})$/i);
-    assert.ok(match, "creating a submission should navigate to its stable detail URL");
-    const submissionId = match[1];
     await page.getByText("Wiersz 2", { exact: true }).waitFor({ state: "visible" });
     await page.getByText("Wiersz 3", { exact: true }).waitFor({ state: "visible" });
 
@@ -258,11 +285,33 @@ async function main() {
       await queue.close();
     }
 
-    console.log("RUN_SUBMISSION_PLATFORM_SMOKE_PASS realNext=true realApi=true browserLogin=true enrichmentRoutes=true preview=true create=true postgres=true audit=true dispatcher=true redisOutbox=true detailReload=true portals=off syntheticOnly=true");
+    stage = "individual_run_pause_resume";
+    const runId = acceptedGroups[0].runId;
+    await page.goto(`${webOrigin}/tools/oc-policy-verification?import=${batchId}&run=${runId}&step=progress`);
+    const runDetail = page.locator(".oc-run-detail");
+    await runDetail.getByRole("button", { name: "Wstrzymaj po bieżącej akcji" }).click();
+    await runDetail.getByText("Zadanie wstrzymano przy bezpiecznym punkcie.", { exact: false }).waitFor({ state: "visible" });
+    assert.equal((await models.AutomationRun.findByPk(runId)).controlState, "paused");
+    await runDetail.getByRole("button", { name: "Wznów zadanie" }).click();
+    await runDetail.getByRole("button", { name: "Wstrzymaj po bieżącej akcji" }).waitFor({ state: "visible" });
+    assert.equal((await models.AutomationRun.findByPk(runId)).controlState, "running");
+
+    console.log("RUN_SUBMISSION_PLATFORM_SMOKE_PASS realNext=true realApi=true browserLogin=true enrichmentRoutes=true preview=true create=true postgres=true audit=true dispatcher=true redisOutbox=true detailReload=true runPauseResume=true portals=off syntheticOnly=true");
   } catch (error) {
     console.error("RUN_SUBMISSION_PLATFORM_SMOKE_FAILED", `stage=${stage}`, error?.message ?? "unknown");
+    if (process.env.GOLDIS_E2E_ARTIFACT_DIR && page && !page.isClosed()) {
+      try {
+        const artifactDir = resolve(process.env.GOLDIS_E2E_ARTIFACT_DIR);
+        await mkdir(artifactDir, { recursive: true });
+        await page.screenshot({ path: join(artifactDir, "submission-failure.png") });
+        await page.context().tracing.stop({ path: join(artifactDir, "submission-trace.zip") });
+      } catch {
+        console.error("RUN_SUBMISSION_FIXTURE_ARTIFACT_WRITE_FAILED");
+      }
+    }
     throw error;
   } finally {
+    if (fixtureHeartbeat) clearInterval(fixtureHeartbeat);
     if (browser) await browser.close();
     if (web && web.exitCode === null) {
       web.kill();
