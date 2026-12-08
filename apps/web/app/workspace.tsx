@@ -1142,8 +1142,9 @@ export default function Workspace({ mode = "catalog", initialImportId = null }: 
       const body = new FormData();
       body.append("file", file);
       const response = await fetch("/api/imports", { method: "POST", body, credentials: "same-origin", headers: { "X-CSRF-Token": csrfToken } });
-      const payload = await response.json();
-      if (!response.ok) throw new Error(payload.message || "Nie udało się odczytać pliku.");
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(payload?.message || "Nie udało się zaimportować pliku. Sprawdź historię importów przed ponowieniem.");
+      if (!payload || typeof payload.id !== "string") throw new Error("Serwer zwrócił nieprawidłową odpowiedź. Sprawdź historię importów przed ponowieniem.");
       setResult(payload as ImportResult);
       setAutomationImportId(payload.id);
       setRowPage(1);
@@ -1332,7 +1333,7 @@ export default function Workspace({ mode = "catalog", initialImportId = null }: 
             onOpenRun={(id) => { void showRun(id); }} />
         </div>}
         {result && canViewResults && <div className="oc-enrichment-host" hidden={automationStep !== "regon"}><EnrichmentReviewPanel key={`enrichment-${result.id}`} batchId={result.id} csrfToken={csrfToken} canStart={canOperate} onUnauthorized={handleSessionExpired} /></div>}
-        {result && canViewResults && <div className="oc-preparation-host" hidden={automationStep !== "deduplication"}><ImportPreparationPanel key={`preparation-${result.id}`} batchId={result.id} csrfToken={csrfToken} canStart={canOperate} canDownload={canDownloadResults} onUnauthorized={handleSessionExpired} onRunReadyChange={handlePreparationReadyChange} /></div>}
+        {result && canViewResults && <div className="oc-preparation-host" hidden={automationStep !== "deduplication"}><ImportPreparationPanel key={`preparation-${result.id}`} batchId={result.id} csrfToken={csrfToken} canStart={canOperate} canDownload={canDownloadResults} onUnauthorized={handleSessionExpired} onRunReadyChange={handlePreparationReadyChange} onContinue={() => navigateAutomationStep("selection")} /></div>}
         {(error || runError) && <p className="error" role="alert">{error || runError}</p>}
 
         {automationStep === "upload" && <>

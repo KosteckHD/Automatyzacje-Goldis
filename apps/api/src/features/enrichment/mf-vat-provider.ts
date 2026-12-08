@@ -8,8 +8,8 @@ import {
   type RegistryProviderResult,
 } from "./registry-provider";
 
-const PRODUCTION_BASE_URL = "https://wykazpodatnikowvat.mf.gov.pl/api/";
-const TEST_BASE_URL = "https://wykazpodatnikowvat-test.mf.gov.pl/api/";
+const PRODUCTION_BASE_URL = "https://wykazpodatnikowvat.mf.gov.pl/";
+const TEST_BASE_URL = "https://wykazpodatnikowvat-test.mf.gov.pl/";
 const MF_PROVIDER_VERSION = "1.6.1";
 const DEFAULT_MAX_RESPONSE_BYTES = 256 * 1024;
 const DEFAULT_TIMEOUT_MS = 8_000;

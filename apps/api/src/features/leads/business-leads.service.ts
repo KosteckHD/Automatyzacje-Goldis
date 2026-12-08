@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { policyMatchesDate } from "@goldis/core";
+import { normalizeVehicleRegistration, policyMatchesDate } from "@goldis/core";
 import {
   BadRequestException,
   ConflictException,
@@ -38,8 +38,11 @@ import {
   leadScopePredicate,
   leadScopeReplacements,
   normalizeLeadQuery,
+  uniquePoolCompanyPredicate,
 } from "./lead-query";
 import { LeadRecordRepository } from "./lead-record.repository";
+import { buildBasicVehicleWorkbook } from "./basic-vehicle-workbook";
+import { companyExcelFileName } from "./company-excel-file-name";
 
 const toolId = "oc-policy-verification";
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -47,6 +50,22 @@ const keyPattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{15,119}$/;
 
 type Actor = Readonly<{ tenantId: string; userId: string; role: string }>;
 type GroupInput = Readonly<{ groupId: string; canonicalEntityId: string; leadIdentityKey: string }>;
+
+export function selectVehicleRegistrations(items: ReadonlyArray<{ registration: string | null; sourceOrdinal: number }>) {
+  const seen = new Set<string>();
+  const registrations: string[] = [];
+  const skipped: number[] = [];
+  for (const item of items) {
+    const registration = item.registration?.trim() ?? "";
+    const key = normalizeVehicleRegistration(registration);
+    if (!key || key === "BRAK") skipped.push(item.sourceOrdinal);
+    else if (!seen.has(key)) {
+      seen.add(key);
+      registrations.push(registration);
+    }
+  }
+  return { registrations, skipped, duplicates: items.length - skipped.length - registrations.length };
+}
 
 function hash(value: unknown): string {
   return createHash("sha256").update(JSON.stringify(value), "utf8").digest("hex");
@@ -66,7 +85,8 @@ function roleCanAssign(role: string): boolean {
 
 function allocationCandidateWhere(): string {
   return `lead.tenant_id = :tenantId AND lead.tool_id = :toolId
-    AND lead.result_status = 'ready' AND lead.assigned_to_user_id = :userId
+    AND lead.result_status = 'ready' AND lead.contact_status = 'not_contacted' AND lead.assigned_to_user_id = :userId
+    AND ${uniquePoolCompanyPredicate()}
     AND result_set.batch_id IS NOT NULL
     AND NOT EXISTS (SELECT 1 FROM resource_tombstones deletion WHERE deletion.tenant_id = result_set.tenant_id
       AND deletion.resource_type = 'import' AND deletion.resource_id = result_set.batch_id AND deletion.state <> 'completed')
@@ -791,6 +811,26 @@ export class BusinessLeadService {
     return { runId, referenceDate, policyCount: items.length, items };
   }
 
+  async exportVehiclesBasic(actor: Actor, leadId: string, runId: string) {
+    if (!roleCanRead(actor.role) || !(await canAccessTool({
+      tenantId: actor.tenantId, userId: actor.userId,
+      role: actor.role as "operator" | "manager" | "admin" | "reviewer" | "auditor",
+    }, toolId, "download_results"))) {
+      throw new ForbiddenException("Brak prawa do pobrania wyników OC");
+    }
+    const lead = await this.get(actor, leadId);
+    const result = await this.vehicleDetails(actor, leadId, runId);
+    const { registrations, skipped, duplicates } = selectVehicleRegistrations(result.items);
+    if (!registrations.length) throw new BadRequestException("Brak pojazdów z numerem rejestracyjnym do eksportu");
+    return {
+      bytes: await buildBasicVehicleWorkbook(registrations),
+      fileName: companyExcelFileName("pojazdy-podstawowy", lead.company),
+      skipped,
+      duplicates,
+      count: registrations.length,
+    };
+  }
+
   async exportWorkbook(actor: Actor, input: LeadScopeInput = {}) {
     if (
       !roleCanRead(actor.role) ||
@@ -1080,7 +1120,7 @@ export class BusinessLeadService {
           assignmentVersion: sequelize.literal("assignment_version + 1"),
           updatedAt: now,
         },
-        { where: { leadId: { [Op.in]: leadIds }, tenantId: actor.tenantId, assignedToUserId: actor.userId }, transaction },
+        { where: { leadId: { [Op.in]: leadIds }, tenantId: actor.tenantId, assignedToUserId: actor.userId, contactStatus: "not_contacted" }, transaction },
       );
       if (updated !== count)
         throw new ConflictException({
@@ -1168,9 +1208,10 @@ export class BusinessLeadService {
         throw new NotFoundException("Nie znaleziono przydzielonego wyniku");
       if (lead.contactStatusVersion !== Number(body.expectedVersion))
         throw new ConflictException("Status kontaktu został zmieniony. Odśwież listę przed kolejną zmianą.");
+      const statusChanged = lead.contactStatus !== status;
       lead.contactStatus = status;
       lead.contactStatusVersion += 1;
-      lead.contactStatusUpdatedAt = now;
+      if (statusChanged || !lead.contactStatusUpdatedAt) lead.contactStatusUpdatedAt = now;
       lead.updatedAt = now;
       await lead.save({ transaction });
       await recordAuditEvent(

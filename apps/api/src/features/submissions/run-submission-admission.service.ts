@@ -144,6 +144,11 @@ export class RunSubmissionAdmissionService implements OnModuleInit, OnModuleDest
         group.leadIdentityKey,
         transaction,
       );
+      if (existing && (existing.batchId !== batch.id || ["completed", "no_matching_policies", "failed"].includes(existing.status))) {
+        await this.admissionRepository.defer(group, transaction, "blocked",
+          existing.status === "failed" ? "PREVIOUS_RUN_REQUIRES_REVIEW" : "ALREADY_PROCESSED", 0);
+        return;
+      }
       if (existing && existing.referenceDate !== observedSubmission.referenceDate) {
         await this.admissionRepository.defer(group, transaction, "blocked", "ACTIVE_RUN_REFERENCE_DATE_MISMATCH", 0);
         return;

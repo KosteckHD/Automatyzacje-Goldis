@@ -27,7 +27,7 @@ const steps: StepDefinition[] = [
   { key: "upload", label: "Plik Excel", completeLabel: "Gotowe", emptyLabel: "Wybierz plik" },
   { key: "validation", label: "Kontrola danych", completeLabel: "Podgląd dostępny", emptyLabel: "Oczekuje na import" },
   { key: "regon", label: "Uzupełnianie REGON", completeLabel: "Dane rejestru dostępne", emptyLabel: "Oczekuje na import" },
-  { key: "deduplication", label: "Deduplikacja", completeLabel: "Zestaw przygotowany", emptyLabel: "Oczekuje na dane" },
+  { key: "deduplication", label: "Sprawdzenie firm", completeLabel: "Lista sprawdzona", emptyLabel: "Oczekuje na dane" },
   { key: "selection", label: "Wybór wierszy", completeLabel: "Wybór zapisany", emptyLabel: "Oczekuje na zestaw" },
   { key: "launch", label: "Podsumowanie i start", completeLabel: "Gotowe do sprawdzenia", emptyLabel: "Oczekuje na wybór" },
   { key: "progress", label: "Przebieg zadań", completeLabel: "Zadania dostępne", emptyLabel: "Brak uruchomienia" },

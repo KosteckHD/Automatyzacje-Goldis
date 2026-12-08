@@ -2,6 +2,7 @@ import { Injectable } from "@nestjs/common";
 import { Op, QueryTypes, type Transaction } from "sequelize";
 import {
   CanonicalEntity,
+  AutomationRun,
   EntityGroupingConflict,
   ImportBatch,
   RegonCorrection,
@@ -24,6 +25,7 @@ export type RunSubmissionPreviewSignals = Readonly<{
   links: SourceEntityLink[];
   openRuns: RunSubmissionOpenRun[];
   candidates: CanonicalEntity[];
+  identityRuns?: AutomationRun[];
 }>;
 
 export type RunSubmissionPreviewRows = Readonly<{
@@ -122,6 +124,14 @@ export class RunSubmissionPreviewRepository {
             ...options,
           })
         : [];
-    return { corrections, conflicts, links, openRuns, candidates };
+    const identityRuns = candidates.length ? await AutomationRun.findAll({
+      where: {
+        canonicalEntityId: candidates.map((candidate) => candidate.canonicalEntityId),
+        status: { [Op.ne]: "cancelled" },
+      },
+      attributes: ["id", "batchId", "canonicalEntityId", "leadIdentityKey", "status", "referenceDate"],
+      transaction,
+    }) : [];
+    return { corrections, conflicts, links, openRuns, candidates, identityRuns };
   }
 }

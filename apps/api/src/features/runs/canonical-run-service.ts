@@ -141,6 +141,19 @@ export class CanonicalRunService {
         throw new BadRequestException("Wiersze nie są powiązane z tą samą grupą kanoniczną");
       }
 
+      // The canonical entity lock is shared across imports, so this check also
+      // closes the race between a preview and actual queue admission.
+      const prior = await AutomationRun.findOne({
+        where: { canonicalEntityId, leadIdentityKey, status: { [Op.ne]: "cancelled" } },
+        order: [["createdAt", "DESC"]], transaction, lock: transaction.LOCK.UPDATE,
+      });
+      if (prior && (prior.batchId !== batchId || terminalStatuses.includes(prior.status))) {
+        throw new ConflictException({
+          code: prior.status === "failed" ? "PREVIOUS_RUN_REQUIRES_REVIEW" : "ALREADY_PROCESSED",
+          message: "Ta firma i osoba mają już zadanie. Otwórz poprzednie zadanie, aby sprawdzić wynik lub rozwiązać problem.",
+        });
+      }
+
       const existing = await AutomationRun.findOne({
         where: {
           batchId,
@@ -293,17 +306,8 @@ export class CanonicalRunService {
     } catch (error) {
       if (options.transaction) throw error;
       if (!(error instanceof UniqueConstraintError)) throw error;
-      const concurrent = await AutomationRun.findOne({
-        where: {
-          batchId,
-          canonicalEntityId,
-          leadIdentityKey,
-          status: { [Op.notIn]: terminalStatuses },
-        },
-        order: [["createdAt", "ASC"]],
-      });
-      if (concurrent) return concurrent;
-      throw error;
+      // Revalidate ownership, date, sources and dispatch in a fresh transaction.
+      return sequelize.transaction(createWithin);
     }
   }
 }

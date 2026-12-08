@@ -24,7 +24,7 @@ const databaseUrl = parsedUrl.toString();
 process.env.DATABASE_URL = databaseUrl;
 const currentSourceModes = ["snapshot", "evaluation", "export", "finalize", "download", "mfa", "registry", "corrections"];
 const tenantScopeModes = ["registry", "corrections", "enrichment", "groups", "grouping-perf", "users", "users-empty", "tenant-scope", "teams", "admin-users", "registry-jobs", "reports", "deletion", "backup-restore", "run-control", "commission"];
-const latestMigration = mode === "commission" ? 72 : tenantScopeModes.includes(mode) ? 69 : currentSourceModes.includes(mode) ? 12 : ["empty", "artifacts"].includes(mode) ? 9 : ["policies", "pesel"].includes(mode) ? 8 : 7;
+const latestMigration = tenantScopeModes.includes(mode) ? 75 : currentSourceModes.includes(mode) ? 12 : ["empty", "artifacts"].includes(mode) ? 9 : ["policies", "pesel"].includes(mode) ? 8 : 7;
 
 function createImportService() {
   const { ImportService } = require("../dist/features/imports/import.service");
@@ -42,7 +42,9 @@ function createAuditService() {
 }
 
 const sequelize = new Sequelize(databaseUrl, { logging: false });
-const migrationPattern = latestMigration === 72
+const migrationPattern = latestMigration === 75
+  ? "0{0[1-9],1[0-9],2[0-9],3[0-9],4[0-9],5[0-9],6[0-9],7[0-5]}-*.js"
+  : latestMigration === 72
   ? "0{0[1-9],1[0-9],2[0-9],3[0-9],4[0-9],5[0-9],6[0-9],7[0-2]}-*.js"
   : latestMigration === 71
   ? "0{0[1-9],1[0-9],2[0-9],3[0-9],4[0-9],5[0-9],6[0-9],7[01]}-*.js"
@@ -200,6 +202,9 @@ async function upThroughLatestTenantSchema() {
   if (latestMigration >= 70) tenantMigrations.push("070-commission-retry-budget.js");
   if (latestMigration >= 71) tenantMigrations.push("071-commission-file-inspections.js");
   if (latestMigration >= 72) tenantMigrations.push("072-commission-worker-auth-lock-capability.js");
+  if (latestMigration >= 73) tenantMigrations.push("073-pzu-vehicle-exports.js");
+  if (latestMigration >= 74) tenantMigrations.push("074-pzu-vehicle-export-recovery.js");
+  if (latestMigration >= 75) tenantMigrations.push("075-company-pool-and-run-history.js");
   for (const migration of tenantMigrations) {
     smokeStage = `tenant_schema_${migration}`;
     await upThrough(migration);
@@ -5022,6 +5027,7 @@ async function run() {
       await require("./admin-reports-db-smoke.cjs")(tenantScopeSeed);
       smokeStage = "business-leads-db-smoke";
       await require("./business-leads-db-smoke.cjs")(tenantScopeSeed);
+      await require("./company-run-dedup-db-smoke.cjs")(tenantScopeSeed);
       smokeStage = "security-resource-scope-db-smoke";
       await require("./security-resource-scope-db-smoke.cjs")(tenantScopeSeed);
     }

@@ -2,6 +2,7 @@
 .env.*
 !.env.example
 !.env.windows.example
+!.env.production.example
 docs/*.xlsx
 playwright/.auth/
 node_modules/

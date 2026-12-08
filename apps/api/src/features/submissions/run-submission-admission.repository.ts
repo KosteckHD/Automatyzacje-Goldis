@@ -164,11 +164,11 @@ export class RunSubmissionAdmissionRepository {
   findExistingRun(batchId: string, canonicalEntityId: string, leadIdentityKey: string, transaction: Transaction) {
     return AutomationRun.findOne({
       where: {
-        batchId,
         canonicalEntityId,
         leadIdentityKey,
-        status: { [Op.notIn]: ["completed", "failed", "no_matching_policies", "cancelled"] },
+        status: { [Op.ne]: "cancelled" },
       },
+      order: [["createdAt", "DESC"]],
       transaction,
       lock: transaction.LOCK.UPDATE,
     });

@@ -3,6 +3,7 @@ import Link from "next/link";
 import { redirect, usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import LeadAllocationPanel from "./LeadAllocationPanel";
+import PzuVehicleExport from "./PzuVehicleExport";
 import { usePlatformSession } from "../platform-route-frame";
 import { buildLeadExportHref, buildLeadListHref, parseLeadViewQuery, sanitizeLeadReturnTo, serializeLeadViewQuery, type ContactStatus, type LeadViewQuery } from "./lead-query";
 import { readLeadViewMemory, writeLeadViewMemory } from "./lead-view-memory";
@@ -59,6 +60,15 @@ async function readApiError(response: Response): Promise<ApiError> {
     ? payload.message.filter((part): part is string => typeof part === "string").join(" · ") : "Żądanie nie powiodło się (" + response.status + ").";
   return Object.assign(new Error(message), { status: response.status, code: typeof payload.code === "string" ? payload.code : undefined });
 }
+function downloadFileName(response: Response, fallback: string) {
+  const disposition = response.headers.get("Content-Disposition") ?? "";
+  const encoded = disposition.match(/filename\*\s*=\s*UTF-8''([^;]+)/i)?.[1];
+  if (encoded) {
+    try { return decodeURIComponent(encoded); } catch { /* Use the safe fallback below. */ }
+  }
+  const plain = disposition.match(/filename\s*=\s*"?([^";]+)"?/i)?.[1];
+  return plain || fallback;
+}
 function phoneHref(value: string) {
   const normalized = value.replaceAll(" ", "").replaceAll("(", "").replaceAll(")", "").replaceAll("-", "").replaceAll(".", "");
   const digits = normalized.startsWith("+") ? normalized.slice(1) : normalized;
@@ -84,13 +94,41 @@ function LeadMobileCard({ lead, detailHref, busy, onStatusChange }: { lead: Lead
   </article>;
 }
 
-function LeadVehicleResults({ leadId, datedRuns, onUnauthorized }: { leadId: string; datedRuns: DatedRun[]; onUnauthorized: () => void }) {
+function LeadVehicleResults({ leadId, datedRuns, onUnauthorized, canDownload, canExecute, csrfToken }: {
+  leadId: string; datedRuns: DatedRun[]; onUnauthorized: () => void; canDownload: boolean; canExecute: boolean; csrfToken: string;
+}) {
   const [selectedRunId, setSelectedRunId] = useState("");
+  const [exportBusy, setExportBusy] = useState(false);
+  const [exportMessage, setExportMessage] = useState("");
   const [results, setResults] = useState<Partial<Record<string, VehicleResult>>>({});
   const orderedRuns = [...datedRuns].sort((a, b) => b.referenceDate.localeCompare(a.referenceDate) || a.runId.localeCompare(b.runId));
   const selectedRun = orderedRuns.find((run) => run.runId === selectedRunId) ?? orderedRuns[0];
   const runId = selectedRun?.runId;
   const result = runId ? results[runId] : undefined;
+
+  async function exportBasic() {
+    if (!runId || exportBusy) return;
+    setExportBusy(true);
+    setExportMessage("");
+    try {
+      const response = await fetch(`/api/leads/${encodeURIComponent(leadId)}/snapshots/${encodeURIComponent(runId)}/vehicles/basic-workbook`, { credentials: "same-origin", cache: "no-store" });
+      if (response.status === 401) { onUnauthorized(); return; }
+      if (!response.ok) throw await readApiError(response);
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = downloadFileName(response, "pojazdy-podstawowy.xlsx");
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      const skipped = result && "items" in result ? result.items.filter((item) => !item.registration?.trim() || item.registration.replace(/\s+/g, "").toUpperCase() === "BRAK").map((item) => item.sourceOrdinal) : [];
+      setExportMessage(`Wyeksportowano ${response.headers.get("X-Vehicle-Export-Count")} pojazdów. Duplikaty: ${response.headers.get("X-Vehicle-Export-Duplicates")}. Pominięte pozycje bez rejestracji: ${skipped.join(", ") || "brak"}.`);
+    } catch (cause) {
+      setExportMessage(cause instanceof Error ? cause.message : "Nie udało się pobrać pliku.");
+    } finally { setExportBusy(false); }
+  }
 
   useEffect(() => {
     if (!runId || result) return;
@@ -124,6 +162,7 @@ function LeadVehicleResults({ leadId, datedRuns, onUnauthorized }: { leadId: str
     </div></div>
     {selectedRun ? <>
       <div className="lead-vehicle-toolbar">
+        <div className="lead-vehicle-context">
         {orderedRuns.length > 1 ? <label className="lead-field-label lead-vehicle-date">
           Wybierz datę wyniku
           <select value={selectedRun.runId} onChange={(event) => setSelectedRunId(event.target.value)}>
@@ -136,22 +175,36 @@ function LeadVehicleResults({ leadId, datedRuns, onUnauthorized }: { leadId: str
           </select>
         </label> : <p className="lead-vehicle-feedback">Wynik z <strong>{selectedRun.referenceDate}</strong></p>}
         {result && "items" in result && <p className="lead-vehicle-feedback" role="status">Pozycje OC: <strong>{result.items.length}</strong></p>}
+        </div>
+        {canDownload && <div className="lead-vehicle-exports">
+          {result && "items" in result && result.items.length > 0 && <button className="lead-secondary" type="button" disabled={exportBusy} onClick={() => void exportBasic()}>{exportBusy ? "Przygotowuję Excel…" : "Eksport podstawowy"}</button>}
+          {runId && <PzuVehicleExport key={runId} leadId={leadId} runId={runId}
+            canExecute={canExecute} csrfToken={csrfToken} onUnauthorized={onUnauthorized} />}
+        </div>}
       </div>
+      {exportMessage && <p className="lead-vehicle-feedback" role="status">{exportMessage}</p>}
       {!result ? <p className="lead-vehicle-feedback" role="status">Wczytuję pojazdy…</p> : "error" in result ? (
         <div className="lead-vehicle-error">
           <p className="lead-vehicle-feedback" role="alert">{result.error}</p>
           <button className="lead-secondary" type="button" onClick={() => setResults((current) => ({ ...current, [selectedRun.runId]: undefined }))}>Spróbuj ponownie</button>
         </div>
       ) : result.items.length ? (
+        <div className="lead-vehicle-results">
+        <div className="lead-vehicle-columns" aria-hidden="true">
+          <span>Nr rejestracyjny</span><span>Marka i model</span><span>Grupa pojazdu</span><span>Ubezpieczyciel</span><span>Okres ochrony</span>
+        </div>
         <ul className="lead-vehicle-list" aria-label={`Pojazdy z wyniku ${selectedRun.referenceDate}`}>
           {result.items.map((vehicle) => <li className="lead-vehicle-item" key={vehicle.sourceOrdinal}>
-            <div><span>Nr rejestracyjny</span><strong>{vehicle.registration || "Brak w danych"}</strong></div>
-            <div><span>Marka i model</span><strong>{[vehicle.make, vehicle.model].filter(Boolean).join(" ") || "Brak w danych"}</strong></div>
-            <div><span>Grupa pojazdu</span><strong>{vehicle.group || "—"}</strong></div>
-            <div><span>Ubezpieczyciel</span><strong>{vehicle.insurer || "—"}</strong></div>
-            <div><span>Okres ochrony</span><strong>{[vehicle.coverageFrom, vehicle.coverageTo].filter(Boolean).join(" – ") || "—"}</strong></div>
+            <dl>
+              <div><dt>Nr rejestracyjny</dt><dd>{vehicle.registration || "Brak w danych"}</dd></div>
+              <div><dt>Marka i model</dt><dd>{[vehicle.make, vehicle.model].filter(Boolean).join(" ") || "Brak w danych"}</dd></div>
+              <div><dt>Grupa pojazdu</dt><dd>{vehicle.group || "—"}</dd></div>
+              <div><dt>Ubezpieczyciel</dt><dd>{vehicle.insurer || "—"}</dd></div>
+              <div><dt>Okres ochrony</dt><dd>{[vehicle.coverageFrom, vehicle.coverageTo].filter(Boolean).join(" – ") || "—"}</dd></div>
+            </dl>
           </li>)}
         </ul>
+        </div>
       ) : <p className="lead-vehicle-feedback">Brak pojazdów spełniających kryterium daty zakończenia OC.</p>}
     </> : <p className="lead-vehicle-feedback">Nie znaleziono wyników pojazdów dla tej firmy.</p>}
   </section>;
@@ -403,12 +456,17 @@ export default function LeadWorkspace({ mode, leadId }: Props) {
               {queue?.nextLeadId ? <Link href={"/" + (detailFromMine ? "my-results" : "leads") + "/" + encodeURIComponent(queue.nextLeadId) + "?returnTo=" + encodeURIComponent(returnTo)}>Następna firma →</Link> : <span aria-disabled="true">To ostatnia firma w tym widoku</span>}
             </nav>
             <section className="lead-detail-grid">
-              <article className="lead-panel lead-contact-panel"><h2>Kontakt z firmą</h2><ContactLinks contacts={lead.contacts} />
+              <article className="lead-panel lead-contact-panel">
+                <h2>Kontakt z firmą</h2>
+                <div className="lead-contact-methods"><ContactLinks contacts={lead.contacts} /></div>
                 {lead.decisionMakers.length > 0 && <p className="lead-decision-maker"><span>Osoba decyzyjna</span><strong>{lead.decisionMakers.join(", ")}</strong></p>}
-                <div className="lead-contact-decision"><h3>Status rozmowy</h3>{lead.canEditContactStatus
-                  ? <label className="lead-field-label">Decyzja po kontakcie<select disabled={busyLeadId === lead.id} value={lead.contactStatus} onChange={(event) => void saveStatus(lead, event.target.value as ContactStatus)}>{Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-                  : <p className="lead-status-readonly">{statusLabels[lead.contactStatus]}{lead.assignedTo ? " · przydzielono " + lead.assignedTo : " · wynik oczekuje na przydział"}</p>}
-                  {busyLeadId === lead.id && <small role="status">Zapisuję status…</small>}{lead.contactStatusUpdatedAt && <small>Ostatnia zmiana: {dateLabel(lead.contactStatusUpdatedAt)}</small>}</div>
+                <div className="lead-contact-decision">
+                  <h3>Status rozmowy</h3>
+                  {lead.canEditContactStatus
+                    ? <label className="lead-field-label">Decyzja po kontakcie<select disabled={busyLeadId === lead.id} value={lead.contactStatus} onChange={(event) => void saveStatus(lead, event.target.value as ContactStatus)}>{Object.entries(statusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+                    : <p className="lead-status-readonly">{statusLabels[lead.contactStatus]}{lead.assignedTo ? " · przydzielono " + lead.assignedTo : " · wynik oczekuje na przydział"}</p>}
+                  {busyLeadId === lead.id && <small role="status">Zapisuję status…</small>}{lead.contactStatusUpdatedAt && <small>Ostatnia zmiana: {dateLabel(lead.contactStatusUpdatedAt)}</small>}
+                </div>
               </article>
               <article className="lead-panel"><h2>Wynik OC</h2><dl><div><dt>Data odniesienia</dt><dd>{lead.referenceDate}</dd></div><div><dt>Zadania firmowe</dt><dd>{lead.runCount}</dd></div><div><dt>Pozycje wyniku</dt><dd>{lead.policyCount}</dd></div></dl>
                 {lead.sourceImportDeleted ? <p className="lead-muted">Import źródłowy został usunięty. Zachowano wynik firmy.</p> : lead.sourceImportId && <Link className="lead-inline-link" href={"/tools/oc-policy-verification?import=" + encodeURIComponent(lead.sourceImportId)}>Otwórz źródłowy import →</Link>}
@@ -419,7 +477,8 @@ export default function LeadWorkspace({ mode, leadId }: Props) {
                 {lead.sourceRows?.length ? <div className="lead-source-list">{lead.sourceRows.map((source) => <article key={source.rowNumber}><span className="lead-row-number">Wiersz {source.rowNumber}</span><strong>{source.companyName}</strong><p>{source.decisionMakerName || "Brak osoby decyzyjnej"} · NIP {source.nip || "—"} · REGON {source.regon || "—"}</p><small>{source.mobile && "Komórka " + source.mobile}{source.mobile && source.phone && " · "}{source.phone && "Telefon " + source.phone}{(source.mobile || source.phone) && source.email && " · "}{source.email}</small></article>)}</div> : <p className="lead-muted">Brak szczegółowych wierszy źródłowych dla tego wyniku.</p>}
               </article>}
             </section>
-            <LeadVehicleResults key={`${actorKey}:${lead.id}`} leadId={lead.id} datedRuns={lead.vehicleResults ?? lead.snapshots} onUnauthorized={expireSession} />
+            <LeadVehicleResults key={`${actorKey}:${lead.id}`} leadId={lead.id} datedRuns={lead.vehicleResults ?? lead.snapshots}
+              onUnauthorized={expireSession} canDownload={canDownloadResults} canExecute={canExecute} csrfToken={csrfToken} />
             {canAssign && detailFromMine && lead.canReleaseAssignment && <section className="lead-release-action" aria-label="Zarządzanie przydziałem">
               {releaseConfirmation ? <div className="lead-release-confirm" role="group" aria-label="Potwierdź zwrot przydziału"><p>Firma wróci do osoby, która przekazała Ci ją ostatnio.</p><button className="lead-secondary" type="button" onClick={() => setReleaseConfirmation(false)}>Zachowaj przydział</button><button className="lead-danger-button" type="button" disabled={busyLeadId === lead.id} onClick={() => void releaseAssignment()}>{busyLeadId === lead.id ? "Zwracam…" : "Potwierdź zwrot"}</button></div>
                 : <button className="lead-secondary" type="button" onClick={() => setReleaseConfirmation(true)}>Zwróć firmę</button>}

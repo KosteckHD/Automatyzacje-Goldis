@@ -115,6 +115,21 @@ module.exports = async function verifyBusinessLeadFlows(seed) {
     contactStatusVersion: 1, contactStatusUpdatedAt: null, createdAt: now, updatedAt: now });
 
   smokeStage = "personal_pool_migration";
+  const historicalCopies = await Promise.all(leads.map((lead) => models.BusinessLead.create({
+    ...lead.get({ plain: true }), leadId: randomUUID(), resultSetId: otherResultSetId,
+    assignedToUserId: employee.userId, assignedByUserId: manager.userId,
+    // Older source data published later must not displace an existing pool entry.
+    createdAt: new Date(now.getTime() - 86_400_000), updatedAt: new Date(),
+  })));
+  const uniquePool = await leadService.list(actor, { scope: "pool", includeSummary: "1", limit: "50" });
+  assert.equal(uniquePool.items.length, 4, "concurrent publication across operations gives one pool entry per company");
+  assert.equal(uniquePool.summary.matchingTotal, 4, "pool counters exclude historical copies");
+  assert.equal((await leadService.list(employeeActor, { scope: "mine", limit: "50" })).items.length, 0,
+    "owner filtering must not reveal hidden copies of another person's pool company");
+  assert.equal((await leadService.allocationSummary(employeeActor, otherResultSetId)).availableCount, 0,
+    "a duplicate cannot be allocated by filtering to its owner or operation");
+  assert.equal(await models.BusinessLead.count({ where: { leadId: historicalCopies.map((lead) => lead.leadId) } }), 3,
+    "deduplication preserves operation history");
   await models.BusinessLead.update({ assignedToUserId: null, assignedByUserId: null, assignedAt: null },
     { where: { leadId: otherSetLead.leadId } });
   await require("../dist/infrastructure/database/migrations/069-personal-lead-pools.js").up({
@@ -229,7 +244,12 @@ module.exports = async function verifyBusinessLeadFlows(seed) {
   const released = await leadService.releaseAssignment(employeeActor, allocation.leadIds[0], { expectedVersion: releaseVersion });
   assert.equal(released.assignedToUserId, manager.userId, "the employee can release only their own assignment");
   assert.equal((await models.BusinessLead.findByPk(allocation.leadIds[0])).resultStatus, "ready", "release retains the lead record and result");
-  assert.equal((await leadService.allocationSummary(actor, resultSetId)).availableCount, 2, "released lead returns to the manager pool");
+  assert.equal((await leadService.allocationSummary(actor, resultSetId)).availableCount, 1, "accepted leads are excluded from allocation");
+  await assert.rejects(leadService.allocate(actor, { recipientUserId: employee.userId, count: 2, resultSetId,
+    idempotencyKey: "db-smoke-status-filter-01" }), (error) => error instanceof ConflictException,
+  "allocation cannot fill a request with an accepted lead");
+  await leadService.updateContactStatus(actor, allocation.leadIds[0], { status: "not_contacted", expectedVersion: 2 });
+  assert.equal((await leadService.allocationSummary(actor, resultSetId)).availableCount, 2, "a released uncontacted lead is available for allocation");
   const otherEmployee = await createAccount(tenantId, "operator", "OtherEmployee", now);
   const forwarded = await leadService.allocate(employeeActor, { recipientUserId: otherEmployee.userId, count: 1,
     resultSetId, idempotencyKey: "db-smoke-employee-forward-01" });
@@ -251,6 +271,18 @@ module.exports = async function verifyBusinessLeadFlows(seed) {
   assert.equal((await leadService.get(actor, allocation.leadIds[0])).assignedToUserId, otherEmployee.userId,
     "published result remains readable to the manager after cancelling the remainder");
   await require("./partial-leads-db-smoke.cjs")({ seed, leadService, tenantId, actorUserId: manager.userId });
+  smokeStage = "expired_not_interested_recycling";
+  const { LeadRecyclingService } = require("../dist/features/leads/lead-recycling.service.js");
+  const expiredAt = new Date(now.getTime() - 370 * 24 * 60 * 60 * 1000);
+  await models.BusinessLead.update({ contactStatus: "not_interested", contactStatusUpdatedAt: expiredAt },
+    { where: { leadId: allocation.leadIds[0] } });
+  const recycler = new LeadRecyclingService();
+  await recycler.recycle();
+  const recycled = await models.BusinessLead.findByPk(allocation.leadIds[0]);
+  assert.equal(recycled.contactStatus, "not_contacted");
+  assert.equal(recycled.assignedToUserId, manager.userId);
+  assert.equal((await models.BusinessLead.findByPk(otherSetLead.leadId)).contactStatus, "not_interested", "recent decisions remain unchanged");
+  assert.equal(await recycler.recycle(), 0, "recycling is idempotent");
   console.log("BUSINESS_LEADS_DB_PASS managerCreatesOperator=true executeIndependent=true exactAllocation=true replayIdempotent=true insufficientPoolAtomic=true ownerOnlyStatus=true ownerOnlyAssignmentRelease=true releasePreservesLead=true sharedRead=true contactReport=true roleDashboards=true personalNotification=true teamCounts=true");
   } catch (error) {
     const query = error?.sql ?? error?.parent?.sql;

@@ -3,6 +3,7 @@
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
 const { createServer } = require("node:net");
+const { readFileSync } = require("node:fs");
 const { resolve } = require("node:path");
 const { chromium } = require("playwright");
 
@@ -69,6 +70,8 @@ async function main() {
     let poolConflictOnce = false;
     let noRecipients = false;
     let olderVehicleRequests = 0;
+    let pzuStatus = null;
+    const pzuId = "33333333-3333-4333-8333-333333333333";
     page.on("pageerror", (error) => pageErrors.push(error.message));
 
     await context.route("**/api/**", async (route) => {
@@ -76,11 +79,41 @@ async function main() {
       const url = new URL(request.url());
       const json = (body, status = 200) => route.fulfill({ status, contentType: "application/json", headers: { "cache-control": "private, no-store" }, body: JSON.stringify(body) });
       apiCalls.push({ path: url.pathname, method: request.method(), role, scope: url.searchParams.get("scope") });
-      if (url.pathname === "/api/auth/me") return json({ role, username: `${role}.demo`, userId: role === "manager" ? managerId : employeeId, tenantId, csrfToken, mustChangePassword: false });
+      if (url.pathname === "/api/auth/me") return json({ role, username: `${role}.demo`, userId: role === "manager" ? managerId : employeeId, tenantId, csrfToken, mustChangePassword: false,
+        tools: [{ toolId: "oc-policy-verification", canDownloadResults: true, canViewResults: true, canExecute: true }] });
       if (url.pathname === "/api/notifications") return json({ items: [], unreadCount: 0, nextCursor: null });
       if (url.pathname === "/api/leads/recipients") return json({ items: noRecipients ? [] : role === "operator" ? [{ userId: managerId, name: "manager.demo", role: "manager" }] : [{ userId: employeeId, name: "operator.demo", role: "operator" }] });
       if (url.pathname === `/api/leads/${lead(1).id}/navigation`) return json({ previousLeadId: null, nextLeadId: lead(2).id });
       const detailPath = `/api/leads/${lead(1).id}`;
+      const currentVehicles = `${detailPath}/snapshots/${newestVehicleResult.runId}/vehicles`;
+      const pzuPath = `${currentVehicles}/pzu-exports`;
+      const download = (name, headers = {}) => route.fulfill({
+        contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers: { "content-disposition": `attachment; filename=${name}`, ...headers },
+        body: readFileSync(resolve(__dirname, "../../api/templates/szablon_pzu.xlsx")),
+      });
+      if (url.pathname === `${currentVehicles}/basic-workbook`) return download("pojazdy-podstawowy.xlsx", {
+        "x-vehicle-export-count": "1", "x-vehicle-export-duplicates": "0",
+      });
+      if (url.pathname === `${detailPath}/snapshots/${olderVehicleResult.runId}/vehicles/pzu-exports`) return json({ enabled: true, jobs: [] });
+      if (url.pathname === pzuPath) {
+        if (request.method() === "GET") return json({ enabled: true, jobs: pzuStatus ? [{ id: pzuId, status: pzuStatus }] : [] });
+        assert.equal(request.headers()["x-csrf-token"], csrfToken);
+        assert.match(request.postDataJSON().requestKey, /^[\da-f-]{36}$/i);
+        pzuStatus = "paused";
+        return json({ id: pzuId, status: "queued" }, 202);
+      }
+      if (url.pathname === `${pzuPath}/${pzuId}/resume`) {
+        assert.equal(request.headers()["x-csrf-token"], csrfToken);
+        pzuStatus = "ready";
+        return json({ id: pzuId, status: "queued" }, 202);
+      }
+      if (url.pathname === `${pzuPath}/${pzuId}`) return json({
+        id: pzuId, status: pzuStatus, reason: pzuStatus === "paused" ? "portal_unavailable" : null,
+        total: 2, processed: pzuStatus === "ready" ? 2 : 1, exported: pzuStatus === "ready" ? 1 : 0,
+        skipped: [{ ordinal: 2, registration: "TEST 2612", status: "incomplete", fields: ["engineCapacity"] }],
+      });
+      if (url.pathname === `${pzuPath}/${pzuId}/workbook`) return download("pojazdy-pzu.xlsx");
       if (url.pathname === detailPath) return json({
         ...lead(1),
         snapshots: [newestVehicleResult],
@@ -244,6 +277,20 @@ async function main() {
     await vehicles.getByText("Brak pojazdów spełniających kryterium daty zakończenia OC.").waitFor();
     await resultDate.selectOption(newestVehicleResult.runId);
     await vehicles.getByText("TEST 2611", { exact: true }).waitFor();
+    const basicDownload = page.waitForEvent("download");
+    await vehicles.getByRole("button", { name: "Eksport podstawowy", exact: true }).click();
+    assert.equal((await basicDownload).suggestedFilename(), "pojazdy-podstawowy.xlsx");
+    await vehicles.getByRole("button", { name: "Eksport PZU", exact: true }).click();
+    await vehicles.getByText(/Wstrzymano.*eAgent/).waitFor();
+    await page.reload();
+    await vehicles.getByRole("button", { name: "Wznów eksport PZU" }).click();
+    const pzuLink = vehicles.getByRole("link", { name: "Pobierz XLSX PZU (1)" });
+    await pzuLink.waitFor();
+    await vehicles.getByText("Pominięte pozycje (1)").click();
+    await vehicles.getByText(/TEST 2612.*pojemność silnika/).waitFor();
+    const pzuDownload = page.waitForEvent("download");
+    await pzuLink.click();
+    assert.equal((await pzuDownload).suggestedFilename(), "pojazdy-pzu.xlsx");
     assert.deepEqual(pageErrors, [], "no browser runtime errors");
     console.log("lead-ui-smoke: passed scoped availability, preview without mutation, uncertain-response replay, role navigation, dated vehicle results and mobile layout; API fixtures are synthetic");
   } finally {

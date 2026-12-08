@@ -1,8 +1,37 @@
 import "reflect-metadata";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import ExcelJS from "exceljs";
+import JSZip from "jszip";
+import { buildBasicVehicleWorkbook } from "./basic-vehicle-workbook";
 import { AutomationRun, LeadResultSnapshot, OcPolicyRecord, SourceRow, sequelize } from "../../infrastructure/database/db";
-import { BusinessLeadService } from "./business-leads.service";
+import { BusinessLeadService, selectVehicleRegistrations } from "./business-leads.service";
+
+test("basic workbook preserves its external reference and writes registration as literal text", async () => {
+  const bytes = await buildBasicVehicleWorkbook(["001ABC", "=1+1", "C&<D", "X4", "X5", "X6"]);
+  const archive = await JSZip.loadAsync(bytes);
+  assert.ok(archive.file("xl/externalLinks/externalLink1.xml"));
+  const workbookXml = await archive.file("xl/workbook.xml")!.async("string");
+  assert.match(workbookXml, /W_adres.*?\[1\]Robocze/);
+  assert.match(workbookXml, /W_typ.*?\[1\]Robocze/);
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(bytes as unknown as ExcelJS.Buffer);
+  const sheet = workbook.getWorksheet("Wzór wykazu")!;
+  assert.equal(sheet.getCell("A4").value, "001ABC");
+  assert.equal(sheet.getCell("A5").value, "=1+1");
+  assert.equal(sheet.getCell("A6").value, "C&<D");
+  assert.equal(sheet.getCell("A9").value, "X6");
+});
+
+test("vehicle export keeps unique registrations and reports missing entries", () => {
+  assert.deepEqual(selectVehicleRegistrations([
+    { sourceOrdinal: 1, registration: " 001abc " },
+    { sourceOrdinal: 2, registration: "001 ABC" },
+    { sourceOrdinal: 3, registration: null },
+    { sourceOrdinal: 4, registration: " brak " },
+    { sourceOrdinal: 5, registration: "WA1234" },
+  ]), { registrations: ["001abc", "WA1234"], skipped: [3, 4], duplicates: 1 });
+});
 
 const actor = {
   tenantId: "11111111-1111-4111-8111-111111111111",

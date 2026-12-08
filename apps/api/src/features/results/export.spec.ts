@@ -53,7 +53,7 @@ test("eksport zapisuje jeden wiersz firmy i osobne wiersze polis według ustalon
   );
   assert.ok(result);
   assert.equal(result.policyCount, 1);
-  assert.equal(result.fileName, "Firma _ Transport_012345678.xlsx");
+  assert.equal(result.fileName, "012345678_Firma _ Transport.xlsx");
   const sheet = await readSheet(result.bytes);
   assert.equal(sheet.getCell("A1").value, "Nazwa");
   assert.equal(sheet.getCell("G1").value, "PESEL");

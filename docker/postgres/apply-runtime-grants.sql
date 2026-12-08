@@ -24,6 +24,7 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
   deletion_previews, deletion_jobs, deletion_job_files, deletion_journal_state,
   deletion_step_up_grants, privileged_action_confirmations, account_recovery_tokens, auth_mail_outbox, run_control_requests, lead_allocations, lead_result_snapshots,
   lead_run_links, business_leads, user_notifications, resource_tombstones,
+  pzu_vehicle_exports, pzu_vehicle_export_items,
   commission_agents, commission_files, commission_dictionary_versions, commission_dictionary_grants,
   commission_runs, commission_run_files, commission_run_snapshots, commission_dispatches,
   commission_resolutions, commission_exports

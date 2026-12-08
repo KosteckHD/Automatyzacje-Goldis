@@ -110,6 +110,20 @@ test("brak osoby decyzyjnej nie blokuje wiersza", async () => {
   assert.deepEqual(rows[0].issues, []);
 });
 
+test("formula cells are not evaluated or imported from cached values and require review", async () => {
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet("Realizacja");
+  sheet.addRow(["Nazwa", "REGON", "Adres"]);
+  sheet.addRow([{ formula: '"Firma"', result: "Firma" }, "012345678", { formula: '"Adres"', result: "Adres" }]);
+  sheet.addRow(["Firma", { formula: "123456789", result: 123456789 }, "Adres"]);
+  const rows = await parseTransportWorkbook(Buffer.from(await workbook.xlsx.writeBuffer()));
+  assert.equal(rows[0].companyName, "");
+  assert.equal(rows[0].address, "");
+  assert.ok(rows[0].issues.includes("FORMULA_NOT_ALLOWED"));
+  assert.equal(rows[1].effectiveRegon, null);
+  assert.ok(rows[1].issues.includes("REGON_FORMULA_NOT_ALLOWED"));
+});
+
 test("import zachowuje NIP i pola adresowe jako tekst bez zmiany zer wiodących", async () => {
   const workbook = new ExcelJS.Workbook();
   const sheet = workbook.addWorksheet("Realizacja");
@@ -251,17 +265,13 @@ test("XLSX preflight bounds merged-cell expansion before ExcelJS reads the workb
   await assert.doesNotReject(validateWorkbookArchive(bounded));
 });
 
-test("XLSX preflight blocks DTD, formula elements, and external relationships", async () => {
+test("XLSX preflight blocks DTD and external relationships", async () => {
   const dtd = Buffer.from("<!DOCTYPE x [<!ENTITY external SYSTEM 'file:///private'>]><x>&external;</x>");
-  const formula = Buffer.from(
-    "<worksheet><sheetData><row><c r='A1'><f>1+1</f><v>2</v></c></row></sheetData></worksheet>",
-  );
   const relationship = Buffer.from(
     "<Relationships><Relationship Id='r1' Target='https://attacker.invalid' TargetMode='External'/></Relationships>",
   );
   for (const [label, archive] of [
     ["DTD", zipEntry("xl/one.xml", dtd)],
-    ["formula", zipEntry("xl/worksheets/sheet1.xml", formula)],
     ["external relationship", zipEntry("xl/_rels/workbook.xml.rels", relationship)],
   ] as const) {
     await assert.rejects(
@@ -320,7 +330,7 @@ test("XLSX preflight bounds worksheet paths, dimensions, rows, and cell coordina
   const tooFar = zipEntry(
     "xl/worksheets/custom-sheet.xml",
     Buffer.from(
-      '<worksheet><dimension ref="A1:B40001"/><sheetData><row r="40001"><c r="A40001"><v>1</v></c></row></sheetData></worksheet>',
+      '<worksheet><dimension ref="A1:B100001"/><sheetData><row r="100001"><c r="A100001"><v>1</v></c></row></sheetData></worksheet>',
     ),
   );
   await assert.rejects(

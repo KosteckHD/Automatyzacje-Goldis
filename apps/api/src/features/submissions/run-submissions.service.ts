@@ -184,7 +184,7 @@ export class RunSubmissionService {
     const regonValues = rows
       .map((row) => (row.effectiveRegon ? normalizeRegon(row.effectiveRegon).normalized : null))
       .filter((value): value is string => Boolean(value));
-    const { corrections, conflicts, links, openRuns, candidates } = await this.previewRepository.loadSignals(
+    const { corrections, conflicts, links, openRuns, candidates, identityRuns = [] } = await this.previewRepository.loadSignals(
       batchId,
       actor.tenantId,
       rows,
@@ -276,6 +276,14 @@ export class RunSubmissionService {
             }
             groupProvisional = identityId.startsWith("preview-");
             groupKey = createLeadIdentityKey(identityId, row.decisionMakerName);
+            const previous = identityRuns.find((run) => run.leadIdentityKey === groupKey
+              && (run.batchId !== batchId || ["completed", "no_matching_policies", "failed"].includes(run.status)));
+            if (previous) {
+              state = previous.status === "failed" ? "review" : "excluded";
+              reasonCode = ["completed", "no_matching_policies"].includes(previous.status)
+                ? "ALREADY_PROCESSED" : previous.status === "failed" ? "PREVIOUS_RUN_REQUIRES_REVIEW" : "ACTIVE_RUN_OTHER_IMPORT";
+              groupKey = null;
+            }
             const active = activeBySource.get(row.id) ?? [];
             if (active.length) {
               if (active.some((run) => run.referenceDate.slice(0, 10) !== referenceDate)) {

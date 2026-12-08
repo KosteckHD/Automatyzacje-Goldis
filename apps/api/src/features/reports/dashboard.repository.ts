@@ -1,3 +1,4 @@
+import { uniquePoolCompanyPredicate } from "../../contracts/pool-company";
 import { Inject, Injectable } from "@nestjs/common";
 import { QueryTypes, type Sequelize } from "sequelize";
 import { API_DATABASE } from "../../infrastructure/database";
@@ -81,6 +82,7 @@ export class DashboardRepository {
           COUNT(*) FILTER (WHERE contact_status = 'not_interested')::int AS "notInterested"
        FROM business_leads lead JOIN result_sets result_set ON result_set.result_set_id = lead.result_set_id AND result_set.tenant_id = lead.tenant_id
       WHERE lead.tenant_id = :tenantId AND lead.assigned_to_user_id = :userId
+        AND lead.result_status = 'ready' AND ${uniquePoolCompanyPredicate()}
         AND NOT EXISTS (SELECT 1 FROM resource_tombstones deletion WHERE deletion.tenant_id = result_set.tenant_id
           AND deletion.resource_type = 'import' AND deletion.resource_id = result_set.batch_id AND deletion.state <> 'completed')`,
       { replacements: actor, type: QueryTypes.SELECT },
@@ -96,7 +98,7 @@ export class DashboardRepository {
           COUNT(*) FILTER (WHERE contact_status = 'offer_accepted' AND assigned_to_user_id IS NOT NULL)::int AS accepted,
           COUNT(*) FILTER (WHERE contact_status = 'not_interested' AND assigned_to_user_id IS NOT NULL)::int AS "notInterested"
        FROM business_leads lead JOIN result_sets result_set ON result_set.result_set_id = lead.result_set_id AND result_set.tenant_id = lead.tenant_id
-      WHERE lead.tenant_id = :tenantId AND lead.tool_id = 'oc-policy-verification' AND lead.result_status = 'ready'
+      WHERE lead.tenant_id = :tenantId AND lead.tool_id = 'oc-policy-verification' AND lead.result_status = 'ready' AND ${uniquePoolCompanyPredicate()}
         AND NOT EXISTS (SELECT 1 FROM resource_tombstones deletion WHERE deletion.tenant_id = result_set.tenant_id
           AND deletion.resource_type = 'import' AND deletion.resource_id = result_set.batch_id AND deletion.state <> 'completed')`,
       { replacements: { tenantId }, type: QueryTypes.SELECT },

@@ -5,11 +5,18 @@ Ta procedura opisuje docelowy wariant: domena kieruje do Nginx na VPS, Nginx ko�
 ## 1. Przygotuj wydanie
 
 1. Wydziel czysty commit z kodem, migracjami, testami, konfiguracją Compose i dokumentacją. Nie pakuj `.env*`, katalogu sekretów, eksportów, stagingu, profilu portali ani danych z workspace. Obecnego dużego, zmodyfikowanego workspace nie oznaczaj jako release bez przeglądu plików.
-2. Zbuduj obrazy PostgreSQL, Redis, API, workera Playwright i web z tego samego commita. Opublikuj je w wybranym registry i zapisz niezmienne referencje `image@sha256:...`. Nie wpisuj digestu testowego ani tagu `latest` do `.env.production`.
+2. Przygotuj obrazy PostgreSQL, Redis, API, workera Playwright, web i commission-engine dla tego samego wydania. Opublikuj je w wybranym registry i zapisz niezmienne referencje `image@sha256:...`. Nie wpisuj digestu testowego ani tagu `latest` do `.env.production`.
 3. Wypełnij zaufane identyfikatory builda i digest API (`GOLDIS_BUILD_VERSION`, pełne `GOLDIS_BUILD_COMMIT`, `GOLDIS_IMAGE_DIGEST`) w środowisku kontenera. Manifest wydania ma zawierać digesty wszystkich obrazów, najwyższą migrację, hash `docker/postgres/apply-runtime-grants.sql` oraz wynik testów. Po czystym commicie użyj `npm run release:manifest -- --env /etc/goldis/env.production --output /var/lib/goldis/releases/<wersja>/release-manifest.json`.
-4. Zbuduj plik środowiska z `.env.production.example`. Ustaw domenę HTTPS, dozwolony adres proxy `172.30.10.10`, digesty pięciu obrazów, provider `mf-vat`, środowisko MF `production`, `WORKER_LIVE_PORTALS=0` i prawidłową wersję aktywnego klucza. Usuń puste wartości przykładu, których Compose wymaga.
-5. Utwórz `/etc/goldis/secrets` z właścicielem `root:root` i trybem `0700`; każdy plik ustaw jako `0600`. Wygeneruj niezależne hasła dla PostgreSQL/Redis i 32-bajtowe klucze aplikacyjne. Wypełnij URL-e usługowe zgodnie z `deploy/secrets/README.md`; pliki logowania do portali mogą pozostać puste, dopóki live jest wyłączony. Hasło administratora początkowego usuń z hosta po udanym bootstrapie, zgodnie z procedurą organizacji.
-6. Wskaż `GOLDIS_SECRETS_DIR=/etc/goldis/secrets`. Zachowaj `.env.production` jako `root:root`, tryb `0600`; w tym pliku są ścieżki/identyfikatory obrazów, nie wartości haseł.
+4. Zbuduj plik środowiska z `.env.production.example`. Ustaw domenę HTTPS, dozwolony adres proxy `172.30.10.10`, digesty sześciu obrazów, provider `mf-vat`, środowisko MF `production`, `WORKER_LIVE_PORTALS=0` i prawidłową wersję aktywnego klucza. Usuń puste wartości przykładu, których Compose wymaga.
+5. Ustaw `GOLDIS_ADMIN_USER` i własne `GOLDIS_ADMIN_PASSWORD` (minimum 15 znaków) w `/etc/goldis/env.production`. Jako root ustaw właściciela `root:root` i tryb `0600` tego pliku. Następnie wygeneruj komplet nowych sekretów i uprawnienia dla kontenerów:
+
+   ```sh
+   node deploy/secrets/init-production.cjs /etc/goldis/env.production
+   bash deploy/secrets/prepare-linux-permissions.sh /etc/goldis/secrets
+   ```
+
+   Katalog sekretów nie może wcześniej istnieć. Skrypt nie nadpisuje kluczy ani nie używa lokalnej bazy. Po niepełnym wykonaniu sprawdź nowo utworzony katalog przed ponowną próbą; nigdy nie usuwaj sekretów istniejącej instalacji. Dane do portali i odzyskiwania hasła są początkowo puste.
+6. Wskaż `GOLDIS_SECRETS_DIR=/etc/goldis/secrets`. Plik środowiska zawiera hasło początkowe, więc nie dodawaj go do Git ani nie kopiuj z lokalnego komputera. Bootstrap tworzy konto tylko w pustej tabeli użytkowników i wymusza zmianę hasła przy pierwszym logowaniu; późniejsza edycja `.env` nie zmienia konta w bazie.
 7. Zainstaluj wersje Docker Engine/Compose wymagane przez pliki produkcyjne. Przed uruchomieniem sprawdź `docker version`, `docker compose version`, miejsce na dysku oraz dostępność wszystkich digestów.
 8. Sprawdź konfigurację przed startem:
 
@@ -30,14 +37,13 @@ Ta procedura opisuje docelowy wariant: domena kieruje do Nginx na VPS, Nginx ko�
 
 ## 3. Uruchom aplikację bez automatów live
 
-1. Zaloguj się do VPS, zrób kontrolną kopię pustego środowiska i uruchom usługi:
+1. Na nowym VPS przenieś wyłącznie kod wydania i konfigurację, bez dumpów bazy, backupów, wolumenów, katalogów eksportów, stagingu i profili. Pierwszy start wykonaj w nowym projekcie Compose:
 
    ```sh
-   GOLDIS_SECRETS_DIR=/etc/goldis/secrets docker compose --project-name goldis \
-     --env-file /etc/goldis/env.production -f compose.yaml -f compose.production.yaml up -d
+   bash deploy/first-start.sh /etc/goldis/env.production goldis
    ```
 
-   Compose najpierw inicjuje PostgreSQL/role, wykonuje migracje i granty, uruchamia bootstrap pierwszego administratora, a potem pozostałe usługi. Nie ustawiaj live na `1` w tym kroku.
+   Skrypt odmawia startu, jeśli istnieją kontenery lub wolumeny projektu; niczego nie usuwa. Uruchom go tylko raz, przy braku innych równoczesnych operacji Compose. Compose tworzy nowe wolumeny, wykonuje migracje schematu i tworzy administratora. Nie odtwarzaj starego backupu, bo zawierałby stare leady. Przy kolejnych uruchomieniach i aktualizacjach stosuj zwykłe `docker compose ... up -d`, zachowując istniejące wolumeny i sekrety. Nie ustawiaj live na `1` w tym kroku.
 2. Sprawdź `docker compose ... ps`, readiness, logi z kodami błędów oraz zajęte porty. Logi muszą pozostać bez haseł, OTP, PESEL-u, cookies i treści odpowiedzi portalu.
 3. Sprawdź lokalnie `https://<domena>/`, logowanie, zmianę hasła, role, upload syntetycznego pliku, pobranie syntetycznego wyniku oraz `/api/health/ready`. Uruchom `node scripts/runtime-check.cjs` z `GOLDIS_RUNTIME_BASE_URL=https://<domena>` i oczekiwanym providerem `mf-vat`.
 4. Z hosta potwierdź, że tylko Nginx nasłuchuje publicznie. Frontend powinien być związany z loopback; publiczny request na `/api/internal/`, API, parser, DB i Redis ma być niedostępny.

@@ -83,6 +83,12 @@ async function parseTransportWorkbookUnsafe(buffer: Buffer): Promise<SourceRow[]
         ? { raw: "", normalized: null, issues: ["REGON_FORMULA_NOT_ALLOWED"] }
         : normalizeRegon(regonCell.value);
     const issues = [...normalized.issues];
+    // ExcelJS does not evaluate formulas. Do not trust their cached values either;
+    // flag the row so the missing source data can be reviewed by an operator.
+    row.eachCell((cell) => {
+      if (cell.type === ExcelJS.ValueType.Formula && cell !== regonCell && !issues.includes("FORMULA_NOT_ALLOWED"))
+        issues.push("FORMULA_NOT_ALLOWED");
+    });
     if (!name) issues.push("NAME_EMPTY");
     const regon = deriveEffectiveRegon({ regonRaw: normalized.raw, importedRegon: normalized.normalized });
     rows.push({

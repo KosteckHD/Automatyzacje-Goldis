@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Worker } from "bullmq";
+import { startPzuVehicleWorker } from "./pzu-vehicle-worker";
 import { Pool, type PoolClient } from "pg";
 import { invalidateStaleAuthChallenges } from "../features/authentication/auth-challenges";
 import { BrowserSession } from "../infrastructure/browser/browser";
@@ -380,6 +381,12 @@ export async function startRunWorker(options: { startPaused?: boolean } = {}) {
   }
   const workerSessionId = browser.sessionId;
   const shutdownController = new AbortController();
+  const pzuWorker = !startPaused && process.env.PZU_VEHICLE_EXPORT_ENABLED === "1"
+    ? startPzuVehicleWorker(redisConnection(runtimeConfig.redisUrl), {
+      ...process.env, ...runtimeConfig.resultForwarderEnvironment,
+    }, { headless: runtimeConfig.headless, chromiumSandbox: runtimeConfig.chromiumSandbox,
+      channel: runtimeConfig.browserChannel }, shutdownController.signal)
+    : undefined;
   const worker = new Worker<{ runId: string }>(queueName, createProductionRunProcessor(
     pool, live, workerSessionId,
     (runId, lease, signal) => deliverStagedResult(pool, runId, lease, signal, resultForwarder!, staging),
@@ -420,7 +427,10 @@ export async function startRunWorker(options: { startPaused?: boolean } = {}) {
     shutdownWorkerResources({
       stopJobAdmission: () => shutdownController.abort(),
       timers: [runtimeHeartbeat, stagingReconcile],
-      worker,
+      worker: {
+        pause: async (force) => { await Promise.all([worker.pause(force), pzuWorker?.pause(force)]); },
+        close: async () => { await Promise.all([worker.close(), pzuWorker?.close()]); },
+      },
       inbox,
       codeReceiver,
       browser,

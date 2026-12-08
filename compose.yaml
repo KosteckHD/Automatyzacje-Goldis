@@ -153,6 +153,7 @@ services:
       API_EXPORT_DIR: /var/lib/goldis/exports
       GOLDIS_DELETION_JOURNAL_DIR: /var/lib/goldis/deletion-journal
       WORKER_INTERNAL_URL: http://worker:3022
+      PZU_VEHICLE_EXPORT_ENABLED: ${PZU_VEHICLE_EXPORT_ENABLED:-0}
       WORKER_AUTH_SECRET_FILE: /run/secrets/worker_auth_secret
       IMPORT_PARSER_URL: http://import-parser:3010
       IMPORT_PARSER_SHARED_SECRET_FILE: /run/secrets/import_parser_secret
@@ -211,7 +212,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 12
-    mem_limit: 768m
+    mem_limit: 2g
     cpus: 1.0
     pids_limit: 32
     security_opt:
@@ -345,6 +346,10 @@ services:
       WORKER_PROFILE_DIR: /home/pwuser/goldis-profile
       WORKER_DB_POOL_MAX: ${WORKER_DB_POOL_MAX:-8}
       WORKER_LIVE_PORTALS: ${WORKER_LIVE_PORTALS:-0}
+      PZU_VEHICLE_EXPORT_ENABLED: ${PZU_VEHICLE_EXPORT_ENABLED:-0}
+      EAGENT_LOGIN_URL: ${EAGENT_LOGIN_URL:-}
+      EAGENT_LOGIN: ${EAGENT_LOGIN:-}
+      EAGENT_PASSWORD: ${EAGENT_PASSWORD:-}
       WORKER_START_PAUSED: ${WORKER_START_PAUSED:-0}
       WORKER_PORTAL_CONFIG_PATH: /run/config/portal-selectors.json
       PZU_LOGIN_FILE: /run/secrets/pzu_login

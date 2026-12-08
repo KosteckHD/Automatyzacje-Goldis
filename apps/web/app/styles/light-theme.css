@@ -35,6 +35,7 @@ td { color: #25231e; }
 .lead-app-shell .lead-allocation .lead-overline { color: #755319; }
 .lead-app-shell .lead-queue-navigation, .lead-app-shell .lead-status-readonly,
 .lead-app-shell .lead-source-list article { background: #f7f6f2; border-color: #d5d0c6; color: #25231e; }
+.lead-app-shell .lead-contact-panel .lead-contact-link { background: #f7f6f2; border-color: #d5d0c6; }
 .lead-app-shell .lead-queue-navigation > span, .lead-app-shell .lead-panel > small { color: #5f5b52; }
 .lead-app-shell .lead-row-number { color: #755319; }
 .lead-app-shell :is(.lead-detail-grid dl > div, .lead-contact, .lead-run-links) { border-color: #e4dfd5; }

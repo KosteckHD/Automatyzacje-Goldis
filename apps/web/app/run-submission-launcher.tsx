@@ -41,6 +41,9 @@ type SubmissionItemsPage = { items: SubmissionItem[]; nextCursor: string | null 
 
 const reasons: Record<string, string> = {
   DUPLICATE_SOURCE_ROW: "duplikat — pominięty w zestawie roboczym; źródłowy import pozostaje zachowany",
+  ALREADY_PROCESSED: "firma i osoba były już sprawdzone — wynik jest w historii zadań",
+  ACTIVE_RUN_OTHER_IMPORT: "sprawdzanie tej firmy i osoby już trwa w innym imporcie",
+  PREVIOUS_RUN_REQUIRES_REVIEW: "poprzednie zadanie wymaga rozwiązania problemu przed kolejną próbą",
   PENDING_REGON_CORRECTION: "oczekuje korekta REGON",
   OPEN_ENTITY_CONFLICT: "otwarty konflikt grupowania",
   REGON_REQUIRED: "brak REGON-u",

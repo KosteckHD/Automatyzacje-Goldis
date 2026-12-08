@@ -1,4 +1,6 @@
 .git
+.github
+.impeccable
 .env
 .env.*
 !.env.example
@@ -14,9 +16,17 @@ node_modules
 **/node_modules
 **/dist
 **/.next
-docs/*.xlsx
+docs
+drill-mikroprocesory
+security_best_practices_report.md
+*.log
 uploads
 exports
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+*.goldis-backup
 
 # Exclude local diagnostic artifacts from runtime images.
 output

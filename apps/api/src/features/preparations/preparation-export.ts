@@ -71,6 +71,7 @@ const reasonLabels: Readonly<Record<string, string>> = {
   NIP_CHECKSUM_INVALID: "NIP ma nieprawidłową sumę kontrolną.",
   NAME_EMPTY: "Brak nazwy firmy.",
   REGON_FORMULA_NOT_ALLOWED: "REGON pochodzi z formuły i wymaga ręcznej kontroli.",
+  FORMULA_NOT_ALLOWED: "Wiersz zawiera formułę i wymaga ręcznej kontroli.",
   PERSON_REQUIRED:
     "Brak osoby decyzyjnej. Wiersz zostanie pominięty w automatyzacji; uzupełnij Excel i zaimportuj go ponownie.",
 };

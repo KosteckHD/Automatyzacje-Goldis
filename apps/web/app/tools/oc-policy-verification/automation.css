@@ -115,6 +115,7 @@
 .oc-step-panel-content .oc-interventions button { min-height: 44px; border: 1px solid var(--oc-control-border); border-radius: 5px; background: #1a1a20; color: var(--oc-text); padding: 8px 11px; font: inherit; font-size: .75rem; }
 .oc-step-panel-content .oc-operation button:hover:not(:disabled), .oc-step-panel-content .oc-run-grid button:hover,
 .oc-step-panel-content .oc-results table button:hover, .oc-step-panel-content .oc-interventions button:hover { border-color: var(--oc-gold); color: var(--oc-gold-bright); }
+.oc-step-panel-content .oc-operation button.submission-primary:hover:not(:disabled) { color: #16140d; }
 .oc-step-panel-content .submission-selection { padding: 19px; border: 1px solid var(--oc-line); border-radius: 7px; background: #131318; }
 .oc-step-panel-content .submission-selection input, .oc-step-panel-content .submission-selection textarea { border-color: var(--oc-control-border); }
 .oc-step-panel-content .submission-selection>div:first-child p { margin: 5px 0 0; color: var(--oc-muted); font-size: .78rem; }

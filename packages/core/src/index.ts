@@ -463,7 +463,7 @@ export function exportFileName(regon: string, companyName: string): string {
   if (!/^\d{9}(?:\d{5})?$/.test(regon)) throw new Error("EXPORT_REGON_INVALID");
   const safeCompany = safeFilePart(companyName, 100);
   if (!safeCompany) throw new Error("EXPORT_NAME_INCOMPLETE");
-  return `${safeCompany}_${regon}.xlsx`;
+  return `${regon}_${safeCompany}.xlsx`;
 }
 
 export {
@@ -485,6 +485,8 @@ export {
 } from "./runtime-database-role";
 export { isRunDispatchIntentV1, RUN_DISPATCH_INTENTS_V1 } from "./contracts/run-dispatch";
 export type { RunDispatchIntentV1 } from "./contracts/run-dispatch";
+export { normalizeVehicleRegistration, pzuVehicleFieldMaxLength, pzuVehicleFields, pzuVehicleQueue } from "./contracts/pzu-vehicle";
+export type { PzuVehicleField, PzuVehicleInput, PzuVehicleLookup } from "./contracts/pzu-vehicle";
 export {
   COMMISSION_ENGINE_SCHEMA_VERSION,
   COMMISSION_TOOL_ID,
