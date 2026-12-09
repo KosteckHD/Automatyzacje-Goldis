@@ -53,13 +53,14 @@ async function main() {
     let correctionSaved = false;
     let correctionConflictOnce = true;
     let correctionVersion = 1;
+    let registryFilled = false;
     let enrichmentJob = null;
     let enrichmentJobRequest = null;
     let enrichmentCancelRequest = null;
     const enrichmentCancelRequests = [];
     let staleCancelOnce = true;
     let expireJobListOnce = false;
-    const itemCursors = [];
+    let jobItemRequests = 0;
     const historicalJob = {
       id: "synthetic-history-job", batchId, status: "completed", selectedCount: 1,
       completedCount: 1, excludedCount: 0, failedCount: 0, cancelledCount: 0, version: 1,
@@ -94,29 +95,15 @@ async function main() {
       } else if (url.pathname === `/api/imports/${batchId}/enrichment-jobs` && method === "POST") {
         enrichmentJobRequest = { headers: request.headers(), body: request.postDataJSON() };
         enrichmentJob = {
-          id: "synthetic-enrichment-job", batchId, status: "queued", selectedCount: 52,
+          id: "synthetic-enrichment-job", batchId, status: "queued", selectedCount: 1,
           completedCount: 0, excludedCount: 0, failedCount: 0, cancelledCount: 0,
           version: 2, errorCode: null, createdAt: "2026-10-06T10:00:00.000Z", updatedAt: "2026-10-06T10:00:00.000Z", finishedAt: null,
         };
         body = enrichmentJob;
       } else if (/^\/api\/enrichment-jobs\/[^/]+\/items$/.test(url.pathname) && method === "GET") {
-        const jobId = url.pathname.split("/")[3];
-        const cursor = url.searchParams.get("cursor");
-        itemCursors.push({ jobId, cursor });
-        if (jobId === "synthetic-history-job") {
-          body = { items: [{ rowNumber: 18000, status: "matched", reasonCode: null, errorCode: null, attemptCount: 1, nextAttemptAt: null }], nextCursor: null };
-        } else if (cursor) {
-          body = { items: [18051, 18052].map((rowNumber) => ({ rowNumber, status: "pending", reasonCode: null, errorCode: null, attemptCount: 0, nextAttemptAt: null })), nextCursor: null };
-        } else {
-          body = {
-            items: Array.from({ length: 50 }, (_, index) => {
-              const rowNumber = 18001 + index;
-              return { rowNumber, status: "pending", reasonCode: null, errorCode: index === 0 ? "RATE_LIMITED" : null,
-                attemptCount: index === 0 ? 1 : 0, nextAttemptAt: index === 0 ? "2026-10-07T12:30:00.000Z" : null };
-            }),
-            nextCursor: "18051", hasMore: true, limit: 50,
-          };
-        }
+        jobItemRequests += 1;
+        body = { message: "Unexpected job item request" };
+        status = 500;
       } else if (url.pathname === `/api/enrichment-jobs/synthetic-enrichment-job/cancel` && method === "POST") {
         enrichmentCancelRequest = { headers: request.headers(), body: request.postDataJSON() };
         enrichmentCancelRequests.push(enrichmentCancelRequest);
@@ -126,7 +113,7 @@ async function main() {
           body = { message: "synthetic-version-conflict" };
           status = 409;
         } else {
-          enrichmentJob = { ...enrichmentJob, status: "cancelled", cancelledCount: 52, version: 4 };
+          enrichmentJob = { ...enrichmentJob, status: "cancelled", cancelledCount: 1, version: 4 };
           body = enrichmentJob;
         }
       } else if (url.pathname === `/api/imports/${batchId}/rows`) {
@@ -135,7 +122,7 @@ async function main() {
           { rowNumber: 18002, companyName: "Firma syntetyczna Beta", decisionMakerName: null, regon: "987654321", issues: [] },
         ];
       } else if (url.pathname === `/api/imports/${batchId}/enrichment`) {
-        reviewRequests.push(url.searchParams.get("page"));
+        reviewRequests.push(url.searchParams.get("missingOnly"));
         body = {
           page: 1,
           pageSize: 50,
@@ -147,7 +134,7 @@ async function main() {
               companyName: "Firma syntetyczna Alfa",
               decisionMakerName: "Osoba testowa",
               regonRaw: "",
-              effectiveRegon: null,
+              effectiveRegon: registryFilled ? "012345678" : null,
               rowVersion: correctionSaved ? 3 : correctionVersion,
               issues: [],
               state: correctionSaved ? "correction_pending" : "missing_regon",
@@ -172,6 +159,10 @@ async function main() {
             },
           ],
         };
+        if (url.searchParams.get("missingOnly") === "1") {
+          body.rows = body.rows.filter((row) => !row.effectiveRegon);
+          body.totalRows = body.rows.length;
+        }
       } else if (url.pathname === `/api/imports/${batchId}/rows/18001` && method === "PATCH") {
         correctionRequest = { headers: request.headers(), body: request.postDataJSON() };
         correctionRequests.push(correctionRequest);
@@ -195,8 +186,8 @@ async function main() {
     });
 
     await page.goto(`${baseUrl}/?import=${batchId}`);
-    await page.getByRole("heading", { name: "Uzupełnianie i korekty danych" }).waitFor({ state: "visible" });
-    await page.getByText("Ten sam NIP wskazuje różne numery REGON.").waitFor({ state: "visible" });
+    await page.getByRole("heading", { name: "Firmy bez REGON-u" }).waitFor({ state: "visible" });
+    assert.equal(await page.getByRole("region", { name: "Wiersze bez REGON-u" }).getByText("Firma syntetyczna Beta").count(), 0);
     await page.getByText(/Brak wyniku/).waitFor({ state: "visible" });
     await page.getByText("GUS BIR — rejestr REGON").waitFor({ state: "visible" });
     await page.getByText(/produkcyjne użycie wymaga klucza wydanego przez GUS/).waitFor({ state: "visible" });
@@ -217,7 +208,7 @@ async function main() {
     assert.equal(await correctionTrackingLink.getAttribute("href"), `/review?batchId=${batchId}&toolId=oc-policy-verification`,
       "saved correction keeps its import context and links to the personal review queue");
     await page.reload();
-    await page.getByRole("heading", { name: "Uzupełnianie i korekty danych" }).waitFor({ state: "visible" });
+    await page.getByRole("heading", { name: "Firmy bez REGON-u" }).waitFor({ state: "visible" });
     await page.getByRole("link", { name: "Zobacz moje korekty" }).waitFor({ state: "visible" });
     assert.equal(correctionRequest?.headers["x-csrf-token"], csrfToken);
     assert.deepEqual(correctionRequest?.body, { proposedRegon: "012345678", reason: "Potwierdzenie w fikcyjnym źródle", expectedVersion: 2 });
@@ -226,26 +217,21 @@ async function main() {
     assert.equal(await page.getByText("Osoba fizyczna", { exact: true }).count(), 0, "panel nie ujawnia danych osoby fizycznej");
 
     const enrichmentPanel = page.locator(".enrichment-job-panel");
-    await enrichmentPanel.getByLabel("Od wiersza").fill("18001");
-    await enrichmentPanel.getByLabel("Do wiersza").fill("18002");
-    await enrichmentPanel.getByRole("button", { name: "Dodaj zadanie" }).click();
+    await enrichmentPanel.getByLabel("Liczba wierszy do uzupełnienia").fill("1");
+    await enrichmentPanel.getByRole("button", { name: "Uzupełnij REGON" }).click();
     await page.getByText("Oczekuje na workera", { exact: true }).waitFor({ state: "visible" });
     assert.equal(enrichmentJobRequest?.headers["x-csrf-token"], csrfToken);
     assert.deepEqual({ ...enrichmentJobRequest?.body, idempotencyKey: "synthetic" }, {
-      idempotencyKey: "synthetic", fromRow: 18001, toRow: 18002,
+      idempotencyKey: "synthetic", count: 1,
     });
     assert.match(enrichmentJobRequest?.body.idempotencyKey ?? "", /^[0-9a-f-]{36}$/i);
+    assert.ok(reviewRequests.every((filter) => filter === "1"), "przegląd pobiera tylko wiersze bez REGON-u");
+    await enrichmentPanel.locator("summary").getByText("Historia zadań").click();
     const jobHistory = page.getByRole("navigation", { name: "Historia zadań rejestru" });
     await jobHistory.getByRole("button", { name: /Zakończono/ }).click();
-    await page.getByText("Wiersz 18000").waitFor({ state: "visible" });
+    await enrichmentPanel.locator(".enrichment-job-state strong").getByText("Zakończono", { exact: true }).waitFor({ state: "visible" });
     await jobHistory.getByRole("button", { name: /Oczekuje na workera/ }).click();
-    await page.getByText(/Dostawca ograniczył liczbę zapytań/).waitFor({ state: "visible" });
-    await page.getByText(/Następna próba po/).waitFor({ state: "visible" });
-    assert.equal(await page.getByText("Wiersz 18050").count(), 1, "pierwsza strona zawiera 50 pozycji");
-    await page.getByRole("button", { name: "Pokaż następne 50" }).click();
-    await page.getByText("Wiersz 18052").waitFor({ state: "visible" });
-    assert.equal(itemCursors.some((item) => item.jobId === "synthetic-enrichment-job" && item.cursor === "18051"), true,
-      "kolejna strona pozycji używa kursora backendu");
+    assert.equal(jobItemRequests, 0, "panel nie pobiera list wyników poszczególnych zadań");
     await page.getByRole("button", { name: "Anuluj zadanie" }).click();
     await page.getByText(/Zadanie zmieniło się w innej karcie/).waitFor({ state: "visible" });
     await page.getByText("W trakcie", { exact: true }).waitFor({ state: "visible" });
@@ -256,7 +242,7 @@ async function main() {
     assert.equal(enrichmentCancelRequest?.headers["x-csrf-token"], csrfToken);
     assert.deepEqual(enrichmentCancelRequest?.body, { expectedVersion: 3 });
     await jobHistory.getByRole("button", { name: /Zakończono/ }).click();
-    await page.getByText("Wiersz 18000").waitFor({ state: "visible" });
+    await enrichmentPanel.locator(".enrichment-job-state strong").getByText("Zakończono", { exact: true }).waitFor({ state: "visible" });
     await jobHistory.getByRole("button", { name: /Anulowano/ }).click();
     await page.getByText("Anulowano", { exact: true }).waitFor({ state: "visible" });
 
@@ -297,7 +283,21 @@ async function main() {
     await page.getByText("Anulowano", { exact: true }).waitFor({ state: "visible" });
     assert.deepEqual(pageErrors, [], "brak błędów JavaScript w przeglądarce");
 
-    console.log(`W4_ENRICHMENT_UI_SMOKE_PASS provenance=true registryStatus=true conflictReason=true correctionCsrf=true jobRange=true jobCsrf=true jobCancelCAS=true refresh=true jobPagination=50+2 cooldown=true f5State=true reauthRecovery=true healthOffline=true healthNetworkError=true viewportChecks=320,390,768,1920 screenshotDir=${screenshotDir ?? "disabled"} syntheticOnly=true`);
+    runtimeHealthFailure = false;
+    runtimeHealth = { status: "ready", available: true, worker: "ready", provider: "configured", providerName: "mf-vat", message: "Worker wzbogacania odpowiada." };
+    await page.goto(`${baseUrl}/tools/oc-policy-verification?import=${batchId}&step=regon`);
+    await page.getByRole("heading", { name: "Firmy bez REGON-u" }).waitFor({ state: "visible" });
+    await page.getByLabel("Liczba wierszy do uzupełnienia").waitFor({ state: "visible" });
+    if (screenshotDir) await page.locator(".enrichment-section").screenshot({ path: join(screenshotDir, "oc-regon-desktop.png") });
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
+    if (screenshotDir) await page.locator(".enrichment-section").screenshot({ path: join(screenshotDir, "oc-regon-mobile.png") });
+    registryFilled = true;
+    enrichmentJob = { ...enrichmentJob, status: "completed", completedCount: 1, cancelledCount: 0 };
+    await page.getByText("W tym imporcie nie ma wierszy bez REGON-u.").waitFor({ state: "visible" });
+    assert.equal(await page.getByLabel("Liczba wierszy do uzupełnienia").count(), 0);
+
+    console.log(`W4_ENRICHMENT_UI_SMOKE_PASS provenance=true registryStatus=true missingOnly=true correctionCsrf=true jobCount=true jobCsrf=true jobCancelCAS=true refresh=true noJobItems=true f5State=true reauthRecovery=true healthOffline=true healthNetworkError=true viewportChecks=320,390,768,1920 screenshotDir=${screenshotDir ?? "disabled"} syntheticOnly=true`);
   } finally {
     if (browser) await browser.close();
     if (server.exitCode === null) {

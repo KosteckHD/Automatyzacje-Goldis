@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
 type ReviewRow = {
   rowNumber: number;
@@ -11,7 +11,6 @@ type ReviewRow = {
   rowVersion: number;
   issues: string[];
   state: "conflict" | "correction_pending" | "validation_review" | "missing_regon" | "ready";
-  source: "missing" | "import" | "registry" | "manual" | "unknown";
   correction: { correctionId: string; proposedRegon: string; status: "pending" | "approved" | "rejected"; reason: string; createdAt: string } | null;
   lookup: { status: string; reasonCode: string | null; providerName: string; providerVersion: string; checkedAt: string } | null;
   conflict: { reasonCode: string; candidateCount: number; createdAt: string } | null;
@@ -21,7 +20,6 @@ type ReviewData = {
   page: number;
   pageSize: number;
   totalRows: number;
-  summary: { missingRegonRows: number; pendingCorrectionRows: number; openConflictRows: number; lookupStatuses: Record<string, number> };
   rows: ReviewRow[];
 };
 
@@ -41,15 +39,6 @@ type EnrichmentJob = {
   finishedAt: string | null;
 };
 
-type EnrichmentJobItem = {
-  rowNumber: number;
-  status: string;
-  reasonCode: string | null;
-  errorCode: string | null;
-  attemptCount: number;
-  nextAttemptAt: string | null;
-};
-
 type EnrichmentRuntimeHealth = {
   status: "ready" | "not_ready";
   available: boolean;
@@ -57,14 +46,6 @@ type EnrichmentRuntimeHealth = {
   provider: "disabled" | "configured" | "unknown";
   providerName: string | null;
   message: string;
-};
-
-const sourceLabels: Record<ReviewRow["source"], string> = {
-  missing: "Brak REGON-u",
-  import: "Plik Excel",
-  registry: "Rejestr",
-  manual: "Korekta zatwierdzona",
-  unknown: "Nieustalone",
 };
 
 const stateLabels: Record<ReviewRow["state"], string> = {
@@ -102,18 +83,6 @@ const jobStatusLabels: Record<EnrichmentJob["status"], string> = {
   completed: "Zakończono",
   partial: "Zakończono częściowo",
   failed: "Nie udało się wykonać",
-  cancelled: "Anulowano",
-};
-
-const itemStatusLabels: Record<string, string> = {
-  pending: "Oczekuje",
-  processing: "Sprawdzam",
-  matched: "Dopasowano",
-  not_found: "Brak wyniku",
-  ambiguous: "Wymaga wyboru",
-  manual_review: "Wymaga kontroli",
-  excluded: "Pominięto",
-  failed: "Błąd",
   cancelled: "Anulowano",
 };
 
@@ -233,14 +202,10 @@ export default function EnrichmentReviewPanel({ batchId, csrfToken, canStart, on
   const [error, setError] = useState("");
   const [jobs, setJobs] = useState<EnrichmentJob[]>([]);
   const [selectedJobId, setSelectedJobId] = useState("");
-  const [jobItems, setJobItems] = useState<EnrichmentJobItem[]>([]);
-  const [fromRow, setFromRow] = useState("");
-  const [toRow, setToRow] = useState("");
+  const [count, setCount] = useState("");
+  const lastJobProgress = useRef("");
+  const pendingRequest = useRef<{ count: number; idempotencyKey: string } | null>(null);
   const [jobRefreshKey, setJobRefreshKey] = useState(0);
-  const [jobItemPages, setJobItemPages] = useState(1);
-  const [jobItemsCursor, setJobItemsCursor] = useState<string | null>(null);
-  const [jobItemsHasMore, setJobItemsHasMore] = useState(false);
-  const [jobItemsLoadingMore, setJobItemsLoadingMore] = useState(false);
   const [jobBusy, setJobBusy] = useState(false);
   const [jobError, setJobError] = useState("");
   const [jobNotice, setJobNotice] = useState("");
@@ -252,12 +217,15 @@ export default function EnrichmentReviewPanel({ batchId, csrfToken, canStart, on
     let active = true;
     setLoading(true);
     setError("");
-    fetch(`/api/imports/${batchId}/enrichment?page=${page}`, { credentials: "same-origin" })
+    fetch(`/api/imports/${batchId}/enrichment?page=${page}&missingOnly=1`, { credentials: "same-origin" })
       .then(async (response) => {
         const payload = await response.json().catch(() => ({})) as ReviewData & { message?: string };
         if (response.status === 401) { onUnauthorized(); return; }
         if (!response.ok) throw new Error(payload.message || "Nie udało się pobrać statusu REGON.");
-        if (active) setData(payload);
+        if (!active) return;
+        const lastPage = Math.max(1, Math.ceil(payload.totalRows / payload.pageSize));
+        if (page > lastPage) setPage(lastPage);
+        else setData(payload);
       })
       .catch((cause) => { if (active) setError(cause instanceof Error ? cause.message : "Nie udało się pobrać statusu REGON."); })
       .finally(() => { if (active) setLoading(false); });
@@ -323,32 +291,12 @@ export default function EnrichmentReviewPanel({ batchId, csrfToken, canStart, on
           ?? nextJobs[0];
         if (selected && selected.id !== selectedJobId) {
           setSelectedJobId(selected.id);
-          setJobItemPages(1);
           storeJobSelection(batchId, selected.id);
         }
-        if (selected) {
-          const allItems: EnrichmentJobItem[] = [];
-          let cursor: string | undefined;
-          const pagesToLoad = selected.id === selectedJobId ? jobItemPages : 1;
-          for (let pageIndex = 0; pageIndex < pagesToLoad; pageIndex += 1) {
-            const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : "";
-            const itemsResponse = await fetch(`/api/enrichment-jobs/${selected.id}/items${query}`, { credentials: "same-origin", signal: controller.signal });
-            const itemsPayload = await itemsResponse.json().catch(() => ({})) as { items?: EnrichmentJobItem[]; nextCursor?: string | null };
-            if (itemsResponse.status === 401) { onUnauthorized(); return; }
-            if (!itemsResponse.ok) throw new Error("Nie udało się pobrać pozycji zadania.");
-            allItems.push(...(itemsPayload.items ?? []));
-            cursor = itemsPayload.nextCursor ?? undefined;
-            if (!cursor) break;
-          }
-          if (active) {
-            setJobItems(allItems);
-            setJobItemsCursor(cursor ?? null);
-            setJobItemsHasMore(Boolean(cursor));
-          }
-        } else if (active) {
-          setJobItems([]);
-          setJobItemsCursor(null);
-          setJobItemsHasMore(false);
+        const progress = nextJobs.map(({ id, status, completedCount }) => `${id}:${status}:${completedCount}`).join(",");
+        if (progress !== lastJobProgress.current) {
+          lastJobProgress.current = progress;
+          setRefreshKey((value) => value + 1);
         }
       } catch (cause) {
         if (active && !(cause instanceof DOMException && cause.name === "AbortError")) {
@@ -361,39 +309,22 @@ export default function EnrichmentReviewPanel({ batchId, csrfToken, canStart, on
     };
     void loadJobs();
     return () => { active = false; if (timer !== undefined) window.clearTimeout(timer); controller?.abort(); };
-  }, [batchId, jobRefreshKey, selectedJobId, jobItemPages, onUnauthorized]);
-
-  async function loadMoreJobItems() {
-    if (!selectedJob || !jobItemsCursor || jobItemsLoadingMore) return;
-    setJobItemsLoadingMore(true);
-    setJobError("");
-    try {
-      const response = await fetch(`/api/enrichment-jobs/${selectedJob.id}/items?cursor=${encodeURIComponent(jobItemsCursor)}`, { credentials: "same-origin" });
-      const payload = await response.json().catch(() => ({})) as { items?: EnrichmentJobItem[]; nextCursor?: string | null; message?: string };
-      if (response.status === 401) { onUnauthorized(); return; }
-      if (!response.ok) throw new Error(payload.message || "Nie udało się pobrać kolejnej strony zadania.");
-      setJobItems((current) => [...current, ...(payload.items ?? [])]);
-      setJobItemsCursor(payload.nextCursor ?? null);
-      setJobItemsHasMore(Boolean(payload.nextCursor));
-      setJobItemPages((current) => current + 1);
-    } catch (cause) {
-      setJobError(cause instanceof Error ? cause.message : "Nie udało się pobrać kolejnej strony zadania.");
-    } finally {
-      setJobItemsLoadingMore(false);
-    }
-  }
+  }, [batchId, jobRefreshKey, selectedJobId, onUnauthorized]);
 
   function selectJob(jobId: string) {
     setSelectedJobId(jobId);
-    setJobItemPages(1);
     storeJobSelection(batchId, jobId);
   }
 
   async function startEnrichmentJob(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const start = Number(fromRow);
-    const end = Number(toRow);
-    if (!canStart || !csrfToken || jobBusy || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 2 || end < start) return;
+    const requestedCount = Number(count);
+    if (!canStart || !csrfToken || jobBusy || !Number.isSafeInteger(requestedCount)
+      || requestedCount < 1 || requestedCount > maxCount) return;
+    const request = pendingRequest.current?.count === requestedCount
+      ? pendingRequest.current
+      : { count: requestedCount, idempotencyKey: crypto.randomUUID() };
+    pendingRequest.current = request;
     setJobBusy(true);
     setJobError("");
     setJobNotice("");
@@ -401,12 +332,13 @@ export default function EnrichmentReviewPanel({ batchId, csrfToken, canStart, on
       const response = await fetch(`/api/imports/${batchId}/enrichment-jobs`, {
         method: "POST", credentials: "same-origin",
         headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken },
-        body: JSON.stringify({ idempotencyKey: crypto.randomUUID(), fromRow: start, toRow: end }),
+        body: JSON.stringify(request),
       });
       const payload = await response.json().catch(() => ({})) as EnrichmentJob & { message?: string };
       if (response.status === 401) { onUnauthorized(); return; }
+      if (response.status < 500) pendingRequest.current = null;
       if (!response.ok) throw new Error(payload.message || "Nie udało się uruchomić zadania rejestru.");
-      setJobNotice(`Dodano zadanie dla ${payload.selectedCount} wierszy.`);
+      setJobNotice(`Wiersze dodane do sprawdzenia: ${payload.selectedCount}.`);
       selectJob(payload.id);
       setJobRefreshKey((value) => value + 1);
     } catch (cause) {
@@ -444,56 +376,59 @@ export default function EnrichmentReviewPanel({ batchId, csrfToken, canStart, on
     }
   }
 
-  const lookupCount = data ? Object.values(data.summary.lookupStatuses).reduce((sum, count) => sum + count, 0) : 0;
+  const maxCount = Math.min(500, data?.totalRows ?? 0);
+  const canSubmit = maxCount > 0 && !loading && !error && !jobBusy
+    && Number.isSafeInteger(Number(count)) && Number(count) >= 1 && Number(count) <= maxCount;
   const nextPageAvailable = Boolean(data && page * data.pageSize < data.totalRows);
   const selectedJob = jobs.find((job) => job.id === selectedJobId) ?? jobs[0];
 
   return <section className="result-section enrichment-section" aria-labelledby="enrichment-title">
-    <div className="section-head"><div><p className="eyebrow">REGON / KONTROLA ŹRÓDEŁ</p><h2 id="enrichment-title">Uzupełnianie i korekty danych</h2></div><span className="result-id">Strona {page}</span></div>
-    <p className="enrichment-intro">Wartość operacyjna pozostaje oddzielona od danych z importu. Propozycja korekty jest zapisywana do kontroli i sama nie zmienia REGON-u używanego przy uruchamianiu zadania.</p>
+    <div className="section-head"><div><h2 id="enrichment-title">Firmy bez REGON-u</h2></div></div>
+    <p className="enrichment-intro">Goldis wybierze kolejne wiersze z poprawnym NIP-em i pustym REGON-em.</p>
     {correctionNotice && <p className="review-conflict" role="status">{correctionNotice}</p>}
     <div className="enrichment-job-panel" aria-label="Trwałe zadania rejestru">
-      <div className="section-head"><div><p className="eyebrow">ZADANIA REJESTRU</p><h3>Wzbogacanie NIP → REGON</h3><p>Wybierz zakres numerów wierszy z arkusza. Wybór nie zależy od aktualnej strony tabeli.</p></div><button className="review-button" type="button" onClick={() => setJobRefreshKey((value) => value + 1)}>Odśwież status</button></div>
+      <div className="section-head"><h3>Wyszukiwanie REGON-u</h3><button className="review-button" type="button" onClick={() => setJobRefreshKey((value) => value + 1)}>Odśwież status</button></div>
       <div className="enrichment-runtime-status" data-state={runtimeHealthUnavailable || runtimeHealth?.worker === "offline" || runtimeHealth?.worker === "degraded" || runtimeHealth?.provider === "unknown" ? "warning" : runtimeHealth?.provider === "configured" ? "ready" : "disabled"} role="status" aria-live="polite">
         <strong>{runtimeHealthUnavailable ? "Status rejestru jest chwilowo niedostępny." : runtimeHealth ? runtimeStatusLabels[runtimeHealth.worker] : "Odczytuję status workera…"}</strong>
         {runtimeHealth && !runtimeHealthUnavailable && <span>Dostawca: {runtimeHealth.providerName ? providerLabels[runtimeHealth.providerName] ?? runtimeHealth.providerName : runtimeHealth.provider === "disabled" ? "wyłączony" : "status konfiguracji niedostępny"}</span>}
         {!runtimeHealthUnavailable && runtimeHealth?.providerName && providerCoverage[runtimeHealth.providerName] && <span className="enrichment-provider-coverage">{providerCoverage[runtimeHealth.providerName]}</span>}
         {runtimeHealth?.worker === "offline" || runtimeHealth?.worker === "degraded" ? <span>{runtimeHealth.message}</span> : null}
-        <small>Status jest odświeżany co 15 sekund.</small>
       </div>
-      {canStart && <form className="enrichment-job-form" onSubmit={(event) => void startEnrichmentJob(event)}>
-        <label>Od wiersza<input type="number" min="2" step="1" value={fromRow} onChange={(event) => setFromRow(event.target.value)} required /></label>
-        <label>Do wiersza<input type="number" min="2" step="1" value={toRow} onChange={(event) => setToRow(event.target.value)} required /></label>
-        <button type="submit" disabled={jobBusy || !csrfToken || !fromRow || !toRow}>{jobBusy ? "Zapisywanie…" : "Dodaj zadanie"}</button>
+      {canStart && maxCount > 0 && <form className="enrichment-job-form" onSubmit={(event) => void startEnrichmentJob(event)}>
+        <label>Liczba wierszy do uzupełnienia
+          <input type="number" min="1" max={maxCount} step="1" value={count} onChange={(event) => setCount(event.target.value)} required />
+        </label>
+        <button type="submit" disabled={!canSubmit || !csrfToken}>{jobBusy ? "Zapisywanie…" : "Uzupełnij REGON"}</button>
       </form>}
       {jobError && <p className="error" role="alert">{jobError}</p>}
-      {jobNotice && <p className="review-success" role="status">{jobNotice}</p>}
-      {jobs.length > 1 && <nav className="enrichment-job-history" aria-label="Historia zadań rejestru">{jobs.map((job) => <button key={job.id} type="button" aria-pressed={job.id === selectedJob?.id} onClick={() => selectJob(job.id)}>{jobStatusLabels[job.status]} · {new Date(job.createdAt).toLocaleString("pl-PL")}</button>)}</nav>}
+      {jobNotice && <p className="enrichment-job-notice" role="status">{jobNotice}</p>}
       {selectedJob && <div className="enrichment-job-state" aria-live="polite">
-        <div className="section-head"><div><span className={`pill ${["completed", "partial"].includes(selectedJob.status) ? "good" : "warn"}`}>{jobStatusLabels[selectedJob.status]}</span><small className="review-subline">{new Date(selectedJob.createdAt).toLocaleString("pl-PL")}</small></div>
+        <div className="section-head">
+          <div>
+            <strong>{jobStatusLabels[selectedJob.status]}</strong>
+            <small className="review-subline">Sprawdzone: {selectedJob.completedCount} z {selectedJob.selectedCount}
+              {selectedJob.failedCount > 0 && ` · Błędy: ${selectedJob.failedCount}`}
+              {selectedJob.excludedCount > 0 && ` · Pominięte: ${selectedJob.excludedCount}`}
+            </small>
+          </div>
           {canStart && ["queued", "processing"].includes(selectedJob.status) && <button className="review-button" type="button" disabled={jobBusy} onClick={() => void cancelEnrichmentJob(selectedJob)}>Anuluj zadanie</button>}
         </div>
-        <div className="review-metrics"><div><strong>{selectedJob.completedCount.toLocaleString("pl-PL")}</strong><span>sprawdzone</span></div><div><strong>{selectedJob.excludedCount.toLocaleString("pl-PL")}</strong><span>pominięte</span></div><div><strong>{selectedJob.failedCount.toLocaleString("pl-PL")}</strong><span>błędy</span></div><div><strong>{(selectedJob.selectedCount - selectedJob.completedCount - selectedJob.excludedCount - selectedJob.failedCount - selectedJob.cancelledCount).toLocaleString("pl-PL")}</strong><span>oczekujące</span></div></div>
         {selectedJob.errorCode && <p className="review-conflict">{jobReasonLabels[selectedJob.errorCode] ?? selectedJob.errorCode}</p>}
-        <ul className="enrichment-job-items">{jobItems.map((item) => <li key={item.rowNumber}><span>Wiersz {item.rowNumber}</span><span>{itemStatusLabels[item.status] ?? item.status}</span>{(item.reasonCode || item.errorCode) && <small>{jobReasonLabels[item.errorCode ?? item.reasonCode!] ?? item.errorCode ?? item.reasonCode}</small>}{item.nextAttemptAt && <small>Następna próba po {new Date(item.nextAttemptAt).toLocaleString("pl-PL", { dateStyle: "short", timeStyle: "short" })}</small>}</li>)}</ul>
-        {jobItemsHasMore && <div className="review-pagination"><span>Załadowano {jobItems.length.toLocaleString("pl-PL")} z {selectedJob.selectedCount.toLocaleString("pl-PL")} pozycji</span><button type="button" disabled={jobItemsLoadingMore} onClick={() => void loadMoreJobItems()}>{jobItemsLoadingMore ? "Pobieranie…" : "Pokaż następne 50"}</button></div>}
+        {jobs.length > 1 && <details>
+          <summary>Historia zadań</summary>
+          <nav className="enrichment-job-history" aria-label="Historia zadań rejestru">
+            {jobs.map((job) => <button key={job.id} type="button" aria-pressed={job.id === selectedJob.id} onClick={() => selectJob(job.id)}>{jobStatusLabels[job.status]} · {new Date(job.createdAt).toLocaleString("pl-PL", { timeZone: "Europe/Warsaw" })}</button>)}
+          </nav>
+        </details>}
       </div>}
     </div>
-    {data && <div className="review-metrics" aria-label="Postęp uzupełniania REGON">
-      <div><strong>{data.summary.missingRegonRows.toLocaleString("pl-PL")}</strong><span>wierszy bez REGON-u</span></div>
-      <div><strong>{data.summary.pendingCorrectionRows.toLocaleString("pl-PL")}</strong><span>oczekujących korekt</span></div>
-      <div><strong>{data.summary.openConflictRows.toLocaleString("pl-PL")}</strong><span>otwartych konfliktów</span></div>
-      <div><strong>{lookupCount.toLocaleString("pl-PL")}</strong><span>wierszy z wynikiem rejestru</span></div>
-    </div>}
     {error && <p className="error" role="alert">{error}</p>}
-    {loading && <p className="review-loading" role="status">Pobieram status i historię REGON…</p>}
+    {loading && <p className="review-loading" role="status">Pobieram wiersze bez REGON-u…</p>}
     {data && !loading && <>
-      <div className="table-wrap" tabIndex={0} role="region" aria-label="Tabela wyników; przewiń w poziomie, aby zobaczyć wszystkie kolumny"><table className="enrichment-table"><thead><tr><th>Źródło</th><th>Wiersz / firma</th><th>REGON z Excela</th><th>REGON operacyjny</th><th>Wzbogacenie i konflikty</th><th>Korekta operatora</th></tr></thead><tbody>
+      <div className="table-wrap" tabIndex={0} role="region" aria-label="Wiersze bez REGON-u"><table className="enrichment-table"><thead><tr><th>Wiersz / firma</th><th>REGON z Excela</th><th>Status</th><th>Korekta operatora</th></tr></thead><tbody>
         {data.rows.map((row) => <tr key={row.rowNumber}>
-          <td><span className={`pill ${row.source === "missing" ? "warn" : "good"}`}>{sourceLabels[row.source]}</span></td>
           <td><strong>{row.companyName}</strong><small className="review-subline">Wiersz {row.rowNumber}{row.decisionMakerName ? ` · ${row.decisionMakerName}` : ""}</small></td>
           <td className="mono">{row.regonRaw || "—"}</td>
-          <td className="mono">{row.effectiveRegon || "—"}</td>
           <td><span className={`pill ${row.state === "ready" ? "good" : "warn"}`}>{stateLabels[row.state]}</span>
             {row.lookup && <small className="review-subline">{lookupLabels[row.lookup.status] ?? row.lookup.status} · {row.lookup.providerName}{row.lookup.reasonCode ? ` · ${row.lookup.reasonCode}` : ""}</small>}
             {row.conflict && <small className="review-conflict">{conflictLabels[row.conflict.reasonCode] ?? "Nierozpoznany konflikt podmiotu."} ({row.conflict.candidateCount} dopas.)</small>}
@@ -501,9 +436,9 @@ export default function EnrichmentReviewPanel({ batchId, csrfToken, canStart, on
           </td>
           <td><CorrectionProposal row={row} batchId={batchId} csrfToken={csrfToken} onUnauthorized={onUnauthorized} onConflict={() => setCorrectionNotice("Wiersz zmienił się od czasu odczytu. Odświeżyłem dane; sprawdź nową wartość przed ponowną propozycją.")} onSubmitted={() => setRefreshKey((value) => value + 1)} /></td>
         </tr>)}
-        {data.rows.length === 0 && <tr><td colSpan={6}>Ten import nie zawiera wierszy.</td></tr>}
+        {data.rows.length === 0 && <tr><td colSpan={4}>W tym imporcie nie ma wierszy bez REGON-u.</td></tr>}
       </tbody></table></div>
-      <div className="review-pagination"><span>Strona {page} · {data.totalRows.toLocaleString("pl-PL")} wierszy w imporcie</span><div><button type="button" disabled={page <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))}>Poprzednia</button><button type="button" disabled={!nextPageAvailable} onClick={() => setPage((value) => value + 1)}>Następna</button></div></div>
+      <div className="review-pagination"><span>Strona {page} · {data.totalRows.toLocaleString("pl-PL")} wierszy bez REGON-u</span><div><button type="button" disabled={page <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))}>Poprzednia</button><button type="button" disabled={!nextPageAvailable} onClick={() => setPage((value) => value + 1)}>Następna</button></div></div>
     </>}
   </section>;
 }

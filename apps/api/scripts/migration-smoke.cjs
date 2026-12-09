@@ -3462,6 +3462,32 @@ async function verifyEnrichmentJobFlows() {
   if (crossTenantStatus !== 404) throw new Error("ENRICHMENT_JOB_CROSS_TENANT_READ_NOT_CONCEALED");
 
   const otherTenantActor = { tenantId: tenantScopeSeed.otherTenantId, userId: tenantScopeSeed.otherActorId, role: "admin" };
+  const nextLegacyFixtureRow = nextRowNumber;
+  nextRowNumber = 21000;
+  await addRow({ nipRaw: "1234563219" });
+  const withRegon = await addRow({ regonRaw: "012345678", regon: "012345678", effectiveRegon: "012345678", issues: [] });
+  const eligible = [await addRow(), await addRow(), await addRow()];
+  const automaticInput = { idempotencyKey: "synthetic-enrichment-count-01", count: 2 };
+  const automatic = await jobs.start(tenantScopeSeed.goldis.batchId, automaticInput, actor);
+  const next = await jobs.start(tenantScopeSeed.goldis.batchId, { idempotencyKey: "synthetic-enrichment-count-02", count: 1 }, actor);
+  const automaticReplay = await jobs.start(tenantScopeSeed.goldis.batchId, automaticInput, actor);
+  const automaticItems = await jobs.listItems(automatic.id, undefined, actor);
+  const nextItems = await jobs.listItems(next.id, undefined, actor);
+  if (automatic.selectedCount !== 2 || automatic.excludedCount !== 0 || !automaticReplay.replayed
+    || automaticReplay.id !== automatic.id
+    || automaticItems.items.map((item) => item.rowNumber).join() !== eligible.slice(0, 2).map((row) => row.rowNumber).join()
+    || nextItems.items[0]?.rowNumber !== eligible[2].rowNumber) {
+    throw new Error("ENRICHMENT_COUNT_SELECTION_DID_NOT_SKIP_INELIGIBLE_OR_QUEUED_ROWS");
+  }
+  const { ImportsRepository } = require("../dist/features/imports/imports.repository");
+  const review = await new ImportsRepository(sequelize).findEnrichmentReview(tenantScopeSeed.goldis.batchId, 1, true);
+  if (review.rows.some((row) => row.effectiveRegon) || !review.rows.some((row) => row.rowNumber === eligible[0].rowNumber)
+    || review.rows.some((row) => row.rowNumber === withRegon.rowNumber)) {
+    throw new Error("ENRICHMENT_REVIEW_DID_NOT_FILTER_MISSING_REGON");
+  }
+  await jobs.cancel(automatic.id, { expectedVersion: automatic.version }, actor);
+  await jobs.cancel(next.id, { expectedVersion: next.version }, actor);
+  nextRowNumber = nextLegacyFixtureRow;
   const assertConcealed = async (label, operation) => {
     let status = null;
     try { await operation(); } catch (error) { status = error?.getStatus?.() ?? null; }
@@ -5020,7 +5046,7 @@ async function run() {
     if (mode === "tenant-scope") await verifyEnrichmentJobFlows();
     if (mode === "registry-jobs") {
       await verifyEnrichmentJobFlows();
-      await require("./registry-jobs-runtime-smoke.cjs")(tenantScopeSeed);
+      await require("./registry-jobs-runtime-smoke.cjs")(tenantScopeSeed, (await umzug.executed()).at(-1).name);
     }
     if (mode === "reports") {
       smokeStage = "admin-reports-db-smoke";

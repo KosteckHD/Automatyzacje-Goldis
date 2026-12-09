@@ -111,10 +111,10 @@ export class ImportController {
 
   @Get(":id/enrichment")
   @RequirePermission("enrichment:read", "route-batch")
-  enrichmentReview(@Param("id") id: string, @Query("page") rawPage?: string) {
+  enrichmentReview(@Param("id") id: string, @Query("page") rawPage?: string, @Query("missingOnly") missingOnly?: string) {
     const page = rawPage ? Number(rawPage) : 1;
     if (!Number.isInteger(page) || page < 1 || page > 100000) throw new BadRequestException("Nieprawidłowa strona");
-    return this.imports.enrichmentReview(id, page);
+    return missingOnly === "1" ? this.imports.enrichmentReview(id, page, true) : this.imports.enrichmentReview(id, page);
   }
 
   @Patch(":id/rows/:rowNumber")

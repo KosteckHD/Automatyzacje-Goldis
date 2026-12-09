@@ -1092,11 +1092,7 @@
         "chroot"
       ],
       "action": "SCMP_ACT_ALLOW",
-      "includes": {
-        "caps": [
-          "CAP_SYS_CHROOT"
-        ]
-      }
+      "comment": "Chromium chroots inside its own user namespace. The kernel still checks CAP_SYS_CHROOT there."
     },
     {
       "names": [

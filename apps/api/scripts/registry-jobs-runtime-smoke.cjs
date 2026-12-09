@@ -112,7 +112,7 @@ async function verifyEnrichmentTransactionBoundaries(models, batchId) {
   }
 }
 
-async function run(seed) {
+async function run(seed, latestMigration) {
   assert.ok(process.env.DATABASE_URL, "DISPOSABLE_DATABASE_URL_REQUIRED");
   const models = require("../dist/infrastructure/database/db");
   const tenantId = seed.goldisTenantId;
@@ -249,8 +249,8 @@ async function run(seed) {
     const versionResponse = await fetch(`${apiUrl}/admin/runtime`, { headers: { cookie: adminCookie } });
     assert.equal(versionResponse.status, 200, "ADMIN_RUNTIME_VERSION_ENDPOINT_FAILED");
     const runtimeBeforeWorker = await versionResponse.json();
-    assert.equal(runtimeBeforeWorker.schema.latestMigration, "062-enrichment-worker-row-lock-capability.js");
-    assert.equal(runtimeBeforeWorker.schema.version, "062");
+    assert.equal(runtimeBeforeWorker.schema.latestMigration, latestMigration);
+    assert.equal(runtimeBeforeWorker.schema.version, latestMigration.slice(0, 3));
     assert.equal(runtimeBeforeWorker.enrichment.worker.worker, "offline");
     assert.deepEqual(Object.keys(runtimeBeforeWorker.build).sort(), ["commit", "imageDigest", "version"]);
     assert.equal(JSON.stringify(runtimeBeforeWorker).includes(secret), false);

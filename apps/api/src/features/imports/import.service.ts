@@ -242,7 +242,7 @@ export class ImportService {
     };
   }
 
-  async enrichmentReview(id: string, page: number) {
+  async enrichmentReview(id: string, page: number, missingOnly = false) {
     if (!uuidPattern.test(id) || !Number.isInteger(page) || page < 1 || page > 100000) {
       throw new BadRequestException("Nieprawidłowy import lub strona przeglądu");
     }
@@ -256,7 +256,7 @@ export class ImportService {
       corrections,
       audits,
       conflicts,
-    } = await this.repository.findEnrichmentReview(id, page);
+    } = await this.repository.findEnrichmentReview(id, page, missingOnly);
     const firstBySource = <T extends { sourceRowId: string }>(items: readonly T[]) => {
       const latest = new Map<string, T>();
       for (const item of items) if (!latest.has(item.sourceRowId)) latest.set(item.sourceRowId, item);
@@ -269,7 +269,7 @@ export class ImportService {
     return {
       page,
       pageSize: 50,
-      totalRows: batch.totalRows,
+      totalRows: missingOnly ? missingRegonRows : batch.totalRows,
       summary: {
         missingRegonRows,
         pendingCorrectionRows,

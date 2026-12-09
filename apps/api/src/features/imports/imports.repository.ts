@@ -105,10 +105,10 @@ export class ImportsRepository {
     return SourceRowModel.count({ where: this.rowConditions(batchId, state, search, issueCode) });
   }
 
-  async findEnrichmentReview(id: string, page: number) {
+  async findEnrichmentReview(id: string, page: number, missingOnly = false) {
     const [rows, missingRows, pendingRows, conflictRows, lookupRows] = await Promise.all([
       SourceRowModel.findAll({
-        where: { batchId: id },
+        where: { batchId: id, ...(missingOnly ? { [Op.or]: [{ effectiveRegon: null }, { effectiveRegon: "" }] } : {}) },
         order: [["rowNumber", "ASC"]],
         limit: 50,
         offset: (page - 1) * 50,
@@ -117,21 +117,21 @@ export class ImportsRepository {
         "SELECT count(*)::int AS count FROM source_rows WHERE batch_id = $1 AND (effective_regon IS NULL OR effective_regon = '')",
         { bind: [id], type: QueryTypes.SELECT },
       ),
-      this.database.query<{ count: number }>(
+      missingOnly ? [] : this.database.query<{ count: number }>(
         `SELECT count(*)::int AS count
          FROM regon_corrections correction
          JOIN source_rows source ON source.id = correction.source_row_id
          WHERE source.batch_id = $1 AND correction.status = 'pending'`,
         { bind: [id], type: QueryTypes.SELECT },
       ),
-      this.database.query<{ count: number }>(
+      missingOnly ? [] : this.database.query<{ count: number }>(
         `SELECT count(*)::int AS count
          FROM entity_grouping_conflicts conflict
          JOIN source_rows source ON source.id = conflict.source_row_id
          WHERE source.batch_id = $1 AND conflict.status = 'open'`,
         { bind: [id], type: QueryTypes.SELECT },
       ),
-      this.database.query<{ status: string; count: number }>(
+      missingOnly ? [] : this.database.query<{ status: string; count: number }>(
         `SELECT latest.decision_status AS status, count(*)::int AS count
          FROM (
            SELECT DISTINCT ON (audit.source_row_id) audit.source_row_id, audit.decision_status

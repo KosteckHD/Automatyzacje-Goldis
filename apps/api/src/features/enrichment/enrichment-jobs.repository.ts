@@ -59,6 +59,41 @@ export class EnrichmentJobsRepository {
     });
   }
 
+  findMissingRegonCandidates(batchId: string, afterRow: number, limit: number, transaction: Transaction) {
+    return this.database.query<Pick<SourceRow, "rowNumber" | "regonRaw" | "effectiveRegon" | "nipRaw">>(
+      `SELECT source.row_number AS "rowNumber", source.regon_raw AS "regonRaw",
+              source.effective_regon AS "effectiveRegon", source.nip_raw AS "nipRaw"
+       FROM source_rows AS source
+       WHERE source.batch_id = $1 AND source.row_number > $2 AND source.effective_regon IS NULL
+         AND NOT EXISTS (
+           SELECT 1 FROM enrichment_job_items AS item
+           WHERE item.source_row_id = source.id AND (
+             item.status IN ('pending', 'processing') OR (
+               item.expected_row_version = source.row_version
+               AND item.status IN ('matched', 'not_found', 'ambiguous', 'manual_review')
+               AND item.finished_at >= (date_trunc('day', now() AT TIME ZONE 'Europe/Warsaw') AT TIME ZONE 'Europe/Warsaw')
+             )
+           )
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM regon_corrections WHERE source_row_id = source.id AND status = 'pending'
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM entity_grouping_conflicts WHERE source_row_id = source.id AND status = 'open'
+         )
+         AND NOT EXISTS (
+           SELECT 1 FROM automation_runs AS run
+           WHERE run.batch_id = source.batch_id AND (
+             run.source_row_id = source.id OR EXISTS (
+               SELECT 1 FROM run_source_rows AS member WHERE member.run_id = run.id AND member.source_row_id = source.id
+             )
+           )
+         )
+       ORDER BY source.row_number LIMIT $3`,
+      { bind: [batchId, afterRow, limit], transaction, type: QueryTypes.SELECT },
+    );
+  }
+
   findPendingCorrectionRowIds(sourceRowIds: string[], transaction: Transaction) {
     return RegonCorrection.findAll({
       where: { sourceRowId: sourceRowIds, status: "pending" },

@@ -4,7 +4,7 @@ const { readFile } = require("node:fs/promises");
 const path = require("node:path");
 const { Client } = require("pg");
 
-const roles = ["goldis_migrator", "goldis_api", "goldis_worker", "goldis_enrichment"];
+const roles = ["goldis_migrator", "goldis_api", "goldis_worker", "goldis_enrichment", "goldis_commission"];
 const repositoryRoot = path.resolve(__dirname, "../../..");
 
 function localAdminUrl(value) {
@@ -67,7 +67,7 @@ async function provisionRuntimeRoles(databaseName) {
       );
     }
     await admin.query('REVOKE ALL PRIVILEGES ON DATABASE "' + databaseName + '" FROM PUBLIC');
-    await admin.query('GRANT CONNECT ON DATABASE "' + databaseName + '" TO goldis_api, goldis_worker, goldis_enrichment');
+    await admin.query('GRANT CONNECT ON DATABASE "' + databaseName + '" TO goldis_api, goldis_worker, goldis_enrichment, goldis_commission');
   } finally {
     await admin.end().catch(() => undefined);
   }

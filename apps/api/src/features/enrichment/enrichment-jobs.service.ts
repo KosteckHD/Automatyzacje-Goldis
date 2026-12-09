@@ -19,12 +19,12 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-
 const MAX_ITEMS = 500;
 type Actor = Pick<SessionPrincipal, "tenantId" | "userId" | "role">;
 
-function selectRows(body: StartBody): number[] {
+function parseSelection(body: StartBody): number[] | number {
   if (!body || typeof body !== "object" || Array.isArray(body))
     throw new BadRequestException("Nieprawidłowy wybór wierszy");
   const keys = Object.keys(body as object);
   if (
-    keys.some((key) => !["idempotencyKey", "rowNumbers", "fromRow", "toRow"].includes(key)) ||
+    keys.some((key) => !["idempotencyKey", "count", "rowNumbers", "fromRow", "toRow"].includes(key)) ||
     typeof body.idempotencyKey !== "string" ||
     !/^[A-Za-z0-9._:-]{16,120}$/.test(body.idempotencyKey)
   ) {
@@ -32,6 +32,13 @@ function selectRows(body: StartBody): number[] {
   }
   const hasRows = Object.hasOwn(body, "rowNumbers");
   const hasRange = Object.hasOwn(body, "fromRow") || Object.hasOwn(body, "toRow");
+  if (Object.hasOwn(body, "count")) {
+    if (hasRows || hasRange || typeof body.count !== "number" || !Number.isSafeInteger(body.count)
+      || body.count < 1 || body.count > MAX_ITEMS) {
+      throw new BadRequestException("Podaj liczbę od 1 do 500 wierszy");
+    }
+    return body.count;
+  }
   if (hasRows === hasRange) throw new BadRequestException("Podaj listę wierszy albo zakres");
   let rows: number[];
   if (hasRows) {
@@ -63,8 +70,8 @@ function selectRows(body: StartBody): number[] {
   return rows.sort((left, right) => left - right);
 }
 
-function payloadHash(rowNumbers: number[]): string {
-  return createHash("sha256").update(JSON.stringify(rowNumbers)).digest("hex");
+function payloadHash(selection: number[] | number): string {
+  return createHash("sha256").update(JSON.stringify(selection)).digest("hex");
 }
 
 function publicJob(job: EnrichmentJob) {
@@ -129,8 +136,8 @@ export class EnrichmentJobService {
 
   async start(batchId: string, body: StartBody, actor: Actor) {
     if (!UUID.test(batchId)) throw new NotFoundException();
-    const rowNumbers = selectRows(body);
-    const selectionHash = payloadHash(rowNumbers);
+    const selection = parseSelection(body);
+    const selectionHash = payloadHash(selection);
     return this.repository.transaction(async (transaction) => {
       const batch = await this.repository.findBatchForUpdate(batchId, transaction);
       if (!batch) throw new NotFoundException();
@@ -147,6 +154,9 @@ export class EnrichmentJobService {
           throw new ConflictException("Klucz idempotencji został użyty dla innego wyboru");
         return { ...publicJob(existing), replayed: true };
       }
+      const automatic = typeof selection === "number";
+      const rowNumbers = automatic ? await this.selectMissingRows(batchId, selection, transaction) : selection;
+      if (!rowNumbers.length) throw new BadRequestException("Brak kolejnych wierszy kwalifikujących się do wyszukania REGON-u");
       const rows = await this.repository.findSelectedRows(batchId, rowNumbers, transaction);
       if (rows.length !== rowNumbers.length) throw new BadRequestException("Wybór zawiera wiersz spoza tego importu");
       const ids = rows.map((row) => row.id);
@@ -160,7 +170,7 @@ export class EnrichmentJobService {
       const runs = new Set(runIds);
       const now = new Date();
       const jobId = randomUUID();
-      const items = rows.map((row) => {
+      const selectedItems = rows.map((row) => {
         const eligibility = assessRegonEnrichmentEligibility({
           regonRaw: row.regonRaw,
           effectiveRegon: row.effectiveRegon,
@@ -189,6 +199,8 @@ export class EnrichmentJobService {
           finishedAt: reasonCode ? now : null,
         };
       });
+      const items = automatic ? selectedItems.filter((item) => item.status === "pending") : selectedItems;
+      if (!items.length) throw new BadRequestException("Brak kolejnych wierszy kwalifikujących się do wyszukania REGON-u");
       const excludedCount = items.filter((item) => item.status === "excluded").length;
       const actionableCount = items.length - excludedCount;
       const job = await this.repository.createJob(
@@ -231,6 +243,21 @@ export class EnrichmentJobService {
       );
       return { ...publicJob(job), replayed: false };
     });
+  }
+
+  private async selectMissingRows(batchId: string, count: number, transaction: Transaction): Promise<number[]> {
+    const rowNumbers: number[] = [];
+    let afterRow = 1;
+    while (rowNumbers.length < count) {
+      const candidates = await this.repository.findMissingRegonCandidates(batchId, afterRow, MAX_ITEMS, transaction);
+      for (const candidate of candidates) {
+        if (assessRegonEnrichmentEligibility(candidate).eligible) rowNumbers.push(candidate.rowNumber);
+        if (rowNumbers.length === count) return rowNumbers;
+      }
+      if (candidates.length < MAX_ITEMS) break;
+      afterRow = candidates[candidates.length - 1].rowNumber;
+    }
+    return rowNumbers;
   }
 
   async get(jobId: string, actor: Actor) {
