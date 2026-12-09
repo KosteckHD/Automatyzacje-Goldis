@@ -10,6 +10,7 @@ import {
 import type { AuditActorContext } from "../audit";
 import { canResumeManualIntervention, canRetrySms, WorkerCodeForwarder } from "../interventions/public";
 import { canRecheckPortalIntervention } from "../review/public";
+import type { RunReviewSelection } from "./run-control.dto";
 import { RunDispatchService } from "./run-dispatch.service";
 import { RunResumeRepository } from "./run-resume.repository";
 import { summarizeRun } from "./run-summary";
@@ -142,7 +143,7 @@ export class RunResumeService {
     return summarizeRun(run);
   }
 
-  async resumeReview(runId: string, actor: AuditActorContext & { role: string }) {
+  async resumeReview(runId: string, actor: AuditActorContext & { role: string }, selection?: RunReviewSelection) {
     this.validateRunId(runId);
     const run = await this.repository.transaction(async (transaction) => {
       const current = await this.repository.lockRun(runId, transaction);
@@ -166,6 +167,9 @@ export class RunResumeService {
         });
       if (!isRunStarter && !(portalRecheck && current.status === "identity_review")) {
         throw new ForbiddenException("Tylko osoba uruchamiająca może obsłużyć zgłoszenie");
+      }
+      if (selection && (incident?.interventionId !== selection.interventionId || Number(incident.revision) !== selection.revision)) {
+        throw new ConflictException("Zgłoszenie zmieniło się. Sprawdź jego aktualny stan.");
       }
       const override =
         !portalRecheck && current.manualDataVersion > 0

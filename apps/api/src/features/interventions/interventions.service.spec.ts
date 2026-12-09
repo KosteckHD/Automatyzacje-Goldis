@@ -65,6 +65,10 @@ test("InterventionService rejects invalid filters and cursors before repository 
     () => service.list({ tenantId: "t", userId: "u", role: "operator" }, { cursor: "not-base64-json" }),
     BadRequestException,
   );
+  await assert.rejects(
+    () => service.list({ tenantId: "t", userId: "u", role: "admin" }, { batchId: "not-a-uuid" }),
+    BadRequestException,
+  );
   assert.equal(calls.length, 0);
 });
 
@@ -87,6 +91,7 @@ test("InterventionService maps repository rows to the redacted paginated respons
     status: "open",
     portal: null,
     kind: null,
+    batchId: null,
     cursorCreated: null,
     cursorId: null,
     fetchLimit: 2,
@@ -99,6 +104,25 @@ test("InterventionService maps repository rows to the redacted paginated respons
   assert.equal((firstItem.challenge as { challengeId: string }).challengeId, "aab17d94-386e-4f7b-9721-e92f55c4b37d");
   assert.ok(response.nextCursor);
   assert.equal(JSON.stringify(response).includes("overrideFields"), false);
+});
+
+test("import review selections include safe Everest and technical retries, with execution permission", async () => {
+  const identity = baseRow({
+    runStatus: "identity_review", kind: "identity_review", reasonCode: "IDENTITY_AMBIGUOUS",
+    fieldCode: null, startedByUserId: "different-operator",
+  });
+  const technical = baseRow({ runStatus: "waiting_for_manual_data", kind: "portal_error", reasonCode: "PORTAL_FAILURE", fieldCode: null });
+  const uncertain = baseRow({
+    runStatus: "waiting_for_manual_data", portal: "compensa", kind: "portal_error", reasonCode: "MANUAL_DATA_REQUIRED",
+    fieldCode: "PORTAL_ACTION_REVIEW", lastSafeStep: "compensa_start_intent", externalCaseRef: null,
+  });
+  const { service, calls } = createService([identity, technical, uncertain, { ...identity, canExecute: false }, baseRow()]);
+  const query = { batchId: identity.batchId };
+  const response = await service.list({ tenantId: "tenant-1", userId: "user-1", role: "admin" }, query);
+  assert.deepEqual(response.items.map((row) => row.canResumeReview), [true, true, false, false, false]);
+  assert.equal((calls[0] as { batchId: string }).batchId, identity.batchId);
+  const employee = await service.list({ tenantId: "tenant-1", userId: "user-1", role: "operator" }, query);
+  assert.equal(employee.items.some((row) => row.canResumeReview), false);
 });
 
 test("InterventionService normalizes empty summary counts", async () => {

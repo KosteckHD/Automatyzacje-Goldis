@@ -196,8 +196,9 @@ test("an administrator can recheck an operator's unresolved Everest match before
     status: "open", revision: 1, assigneeUserId: null, priority: "normal" };
   const { service, calls } = createService(run, incident);
   await assert.rejects(service.resumeReview(runId, { ...actor, role: "operator" }));
+  await assert.rejects(service.resumeReview(runId, actor, { interventionId: incident.interventionId, revision: 2 }), /Zgłoszenie zmieniło się/);
   assert.equal(calls.includes("save-run"), false);
-  const result = await service.resumeReview(runId, actor);
+  const result = await service.resumeReview(runId, actor, { interventionId: incident.interventionId, revision: 1 });
   assert.equal(result.status, "pzu_login");
   assert.equal(run.currentAuthChallengeId, null);
   assert.equal(calls.filter(call => call === `dispatch:${runId}:resume_review`).length, 1);

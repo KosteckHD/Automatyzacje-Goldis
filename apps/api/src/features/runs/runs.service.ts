@@ -2,7 +2,7 @@ import { Inject, Injectable, type OnModuleDestroy, type OnModuleInit } from "@ne
 import type { AuditActorContext } from "../audit";
 import { RunAdmissionService } from "./run-admission.service";
 import { RunCancellationService } from "./run-cancellation.service";
-import type { RunControlRequest } from "./run-control.dto";
+import type { RunControlRequest, RunReviewSelection } from "./run-control.dto";
 import { RunControlService } from "./run-control.service";
 import { RunDispatchService } from "./run-dispatch.service";
 import { RunRecoveryService } from "./run-recovery.service";
@@ -74,8 +74,8 @@ export class RunService implements OnModuleInit, OnModuleDestroy {
     return this.resume.resumeAuth(id, actor);
   }
 
-  resumeReview(id: string, actor: AuditActorContext & { role: string }) {
-    return this.resume.resumeReview(id, actor);
+  resumeReview(id: string, actor: AuditActorContext & { role: string }, selection?: RunReviewSelection) {
+    return this.resume.resumeReview(id, actor, selection);
   }
   async cancel(id: string, actor: AuditActorContext) {
     return this.cancellation.cancel(id, actor);

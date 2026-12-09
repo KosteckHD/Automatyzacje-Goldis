@@ -39,6 +39,7 @@ type Intervention = {
   canResumeAuth?: boolean; compensaStartUnconfirmed?: boolean;
 };
 type InterventionSummary = { openCount: number; unreadCount: number; smsCount: number };
+type BatchReviewOutcome = { resumed: number; failures: { rowNumber: number; message: string }[] };
 type ToolAccess = { toolId: string; canDiscover: boolean; canExecute: boolean; canViewResults: boolean; canDownloadResults: boolean };
 type CatalogTool = { toolId: string; displayName: string; description: string; status: "available" | "maintenance" | "disabled"; access: ToolAccess };
 const runLabels: Record<string, string> = {
@@ -338,6 +339,9 @@ export default function Workspace({ mode = "catalog", initialImportId = null }: 
   const [interventionCursor, setInterventionCursor] = useState<string | null>(null);
   const [loadingMoreInterventions, setLoadingMoreInterventions] = useState(false);
   const [interventionRefreshToken, setInterventionRefreshToken] = useState(0);
+  const [interventionPages, setInterventionPages] = useState<{ batchId: string; cursors: string[] } | null>(null);
+  const [reviewSelection, setReviewSelection] = useState<{ batchId: string; items: Map<string, Intervention> } | null>(null);
+  const [batchReviewOutcome, setBatchReviewOutcome] = useState<{ batchId: string; outcome: BatchReviewOutcome } | null>(null);
   const [manualValue, setManualValue] = useState("");
   const [manualReason, setManualReason] = useState("");
   const [manualSaving, setManualSaving] = useState(false);
@@ -373,6 +377,12 @@ export default function Workspace({ mode = "catalog", initialImportId = null }: 
   useEffect(() => { setAutomationPreview(null); }, [preparationState?.batchId, preparationState?.preparationId, preparationState?.revision, preparationState?.sourceFingerprint, preparationState?.ready]);
   const canDownloadResults = activeToolAccess?.canDownloadResults === true;
   const canSeeInterventions = Boolean(activeToolAccess && (canOperate || canViewResults));
+  const interventionBatchId = mode === "oc-automation" && automationStep === "progress" ? result?.id : undefined;
+  const interventionPageCursors = interventionPages?.batchId === interventionBatchId ? interventionPages?.cursors ?? [] : [];
+  const interventionPageCursor = interventionPageCursors.at(-1);
+  const interventionQuery = interventionBatchId
+    ? `status=open&limit=100&batchId=${encodeURIComponent(interventionBatchId)}${interventionPageCursor ? `&cursor=${encodeURIComponent(interventionPageCursor)}` : ""}`
+    : "status=open&limit=20";
 
   useEffect(() => {
     if (!authRetryPendingRunId) return;
@@ -540,7 +550,7 @@ export default function Workspace({ mode = "catalog", initialImportId = null }: 
         const signal = controller.signal;
         const [summaryResponse, listResponse] = await Promise.all([
           fetch("/api/interventions/summary", { credentials: "same-origin", signal }),
-          fetch("/api/interventions?status=open&limit=20", { credentials: "same-origin", signal }),
+          fetch(`/api/interventions?${interventionQuery}`, { credentials: "same-origin", signal }),
         ]);
         if (summaryResponse.status === 401 || listResponse.status === 401) {
           setAuthenticated(false); setMobileNavOpen(false); setCsrfToken(""); setActiveChallenge(null); setSmsModalRunId(null);
@@ -578,7 +588,7 @@ export default function Workspace({ mode = "catalog", initialImportId = null }: 
       document.removeEventListener("visibilitychange", onResume);
       window.removeEventListener("online", onResume);
     };
-  }, [authenticated, userRole, interventionRefreshToken, canSeeInterventions]);
+  }, [authenticated, userRole, interventionRefreshToken, canSeeInterventions, interventionQuery]);
 
   useEffect(() => {
     if (!authenticated || !canViewResults) return;
@@ -1070,15 +1080,22 @@ export default function Workspace({ mode = "catalog", initialImportId = null }: 
     } finally { setManualSaving(false); }
   }
 
+  function requestReviewResume(runId: string, selection?: Intervention) {
+    return fetch(`/api/runs/${runId}/resume-review`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: selection ? { "X-CSRF-Token": csrfToken, "Content-Type": "application/json" } : { "X-CSRF-Token": csrfToken },
+      body: selection ? JSON.stringify({ interventionId: selection.interventionId, revision: selection.revision }) : undefined,
+    });
+  }
+
   async function resumeReview() {
     if (!selectedRun || reviewResumePending.current || (userRole !== "admin" && userRole !== "manager")) return;
     reviewResumePending.current = true;
     setReviewResuming(true);
     setRunError("");
     try {
-      const response = await fetch(`/api/runs/${selectedRun.id}/resume-review`, {
-        method: "POST", credentials: "same-origin", headers: { "X-CSRF-Token": csrfToken },
-      });
+      const response = await requestReviewResume(selectedRun.id);
       const payload = await response.json().catch(() => ({})) as { message?: string };
       if (response.status === 401) { await logout(); return; }
       if (!response.ok) throw new Error(payload.message || "Nie udało się wznowić zadania.");
@@ -1087,6 +1104,63 @@ export default function Workspace({ mode = "catalog", initialImportId = null }: 
     } catch (cause) {
       setRunError(cause instanceof Error ? cause.message : "Nie udało się wznowić zadania.");
     } finally { reviewResumePending.current = false; setReviewResuming(false); }
+  }
+
+  function selectReviewRows(batchId: string, items: Intervention[], checked: boolean) {
+    setReviewSelection((current) => {
+      const next = new Map(current?.batchId === batchId ? current.items : undefined);
+      for (const item of items) {
+        if (checked) next.set(item.runId, item);
+        else next.delete(item.runId);
+      }
+      return { batchId, items: next };
+    });
+  }
+
+  function changeInterventionPage(batchId: string, cursor: string | null) {
+    setInterventions([]);
+    setInterventionCursor(null);
+    setInterventionPages({ batchId, cursors: cursor ? [...interventionPageCursors, cursor] : interventionPageCursors.slice(0, -1) });
+  }
+
+  async function resumeSelectedReviews(batchId: string, items: Intervention[]) {
+    if (!canManageRuns || !canOperate || !csrfToken || items.length === 0 || reviewResumePending.current) return;
+    reviewResumePending.current = true;
+    setReviewResuming(true);
+    setBatchReviewOutcome(null);
+    const outcome: BatchReviewOutcome = { resumed: 0, failures: [] };
+    const resumed = new Map<string, Run>();
+    const closedInterventions = new Set<string>();
+    try {
+      for (const item of items) {
+        try {
+          const response = await requestReviewResume(item.runId, item);
+          if (response.status === 401) { await logout(); return; }
+          if (!response.ok) {
+            const payload = await response.json().catch(() => ({})) as { message?: string };
+            outcome.failures.push({ rowNumber: item.rowNumber, message: typeof payload.message === "string" ? payload.message : "Wznowienie nie zostało przyjęte." });
+            continue;
+          }
+          outcome.resumed += 1;
+          closedInterventions.add(item.interventionId);
+          const run = await response.json().catch(() => null) as Run | null;
+          if (run?.id === item.runId) resumed.set(run.id, run);
+        } catch {
+          outcome.failures.push({ rowNumber: item.rowNumber, message: "Nie udało się potwierdzić wznowienia. Odśwież stan zgłoszenia." });
+        }
+      }
+      setBatchReviewOutcome({ batchId, outcome });
+      setReviewSelection((current) => current?.batchId === batchId ? null : current);
+    } finally {
+      if (resumed.size) {
+        setRuns((current) => current.map((run) => resumed.get(run.id) ?? run));
+        setSelectedRun((current) => current ? resumed.get(current.id) ?? current : null);
+      }
+      if (closedInterventions.size) setInterventions((current) => current.filter((item) => !closedInterventions.has(item.interventionId)));
+      setInterventionRefreshToken((current) => current + 1);
+      reviewResumePending.current = false;
+      setReviewResuming(false);
+    }
   }
 
   async function login(event: FormEvent<HTMLFormElement>) {
@@ -1278,6 +1352,11 @@ export default function Workspace({ mode = "catalog", initialImportId = null }: 
       : automationHealth.automationReady ? null : automationStatusMessage(automationHealthState.status, automationHealth);
     const runBusyStatuses = ["queued", "validating", "awaiting_portal_adapter", "pzu_login", "everest_search", "waiting_for_sms", "compensa_login", "compensa_form", "ufg_verification"];
     const batchInterventions = result ? interventions.filter((item) => item.batchId === result.id) : [];
+    const canBatchResume = canManageRuns && canOperate;
+    const resumableInterventions = canBatchResume ? batchInterventions.filter((item) => item.canResumeReview) : [];
+    const selectedReviews = reviewSelection?.batchId === result?.id ? reviewSelection?.items : undefined;
+    const selectedReviewCount = selectedReviews?.size ?? 0;
+    const reviewOutcome = batchReviewOutcome?.batchId === result?.id ? batchReviewOutcome?.outcome : null;
     const onAutomationStarted = (id: string, kind: "submission" | "execution") => {
       const params = new URLSearchParams(window.location.search);
       params.delete("run");
@@ -1296,7 +1375,7 @@ export default function Workspace({ mode = "catalog", initialImportId = null }: 
       setAutomationResultStatus(null);
       setAutomationStep("progress");
     };
-    const runDetail = selectedRun && canViewResults ? <section className="oc-run-detail" aria-labelledby="oc-run-detail-heading">
+    const runDetail = selectedRun && canViewResults ? <section id="run-detail" className="oc-run-detail" aria-labelledby="oc-run-detail-heading">
       <div><p className="eyebrow">ZADANIE {selectedRun.id.slice(0, 8)}</p><h3 id="oc-run-detail-heading">Wiersz {selectedRun.rowNumber} · {runOutcomeLabel(selectedRun.status, selectedRun.errorCode, runLabels[selectedRun.status] ?? selectedRun.status)}</h3><p>Data odniesienia: {selectedRun.referenceDate}{selectedRun.incident?.compensaStartUnconfirmed ? " · Niepotwierdzone rozpoczęcie sprawy" : selectedRun.errorCode ? ` · ${interventionLabels[selectedRun.errorCode] ?? selectedRun.errorCode}` : ""}</p></div>
       {selectedRun.controlState === "pause_requested" && <p className="submission-notice" role="status">Wstrzymywanie po bieżącej akcji portalu. Akcja już wysłana może się jeszcze zakończyć.</p>}
       {selectedRun.controlState === "paused" && <p className="submission-notice" role="status">Zadanie wstrzymano przy bezpiecznym punkcie. Wznowienie kontynuuje ten sam przebieg.</p>}
@@ -1361,8 +1440,45 @@ export default function Workspace({ mode = "catalog", initialImportId = null }: 
         {automationStep === "launch" && !canOperate && <p className="submission-notice">Uruchomienie wymaga uprawnienia do wykonywania automatyzacji.</p>}
 
         {automationStep === "progress" && <>
-          {canSeeInterventions && <section className="oc-interventions" aria-labelledby="oc-interventions-title"><div className="section-head"><div><p className="eyebrow">OBSŁUGA W TRAKCIE PRACY</p><h3 id="oc-interventions-title">Sprawy wymagające uwagi</h3></div><span>{batchInterventions.length} otwartych</span></div>{interventionError && <p className="error" role="alert">{interventionError}</p>}{!batchInterventions.length ? <p className="intervention-empty">Brak otwartych zgłoszeń dla tego importu.</p> : <ul className="intervention-list">{batchInterventions.map((item) => <li key={item.interventionId} className={item.isUnread ? "intervention-item unread" : "intervention-item"}><div className="intervention-copy"><strong>{item.compensaStartUnconfirmed ? "Niepotwierdzone rozpoczęcie sprawy" : interventionLabels[item.reasonCode ?? ""] ?? interventionLabels[item.kind] ?? "Wymaga sprawdzenia"}</strong><span>Wiersz {item.rowNumber} · {item.portal === "pzu" ? "PZU Everest" : item.portal === "compensa" ? "Compensa" : "platforma"}</span>{item.compensaStartUnconfirmed && <small>Sprawdź z administratorem lub menedżerem, czy sprawa powstała w Compensie.</small>}<small>{item.isUnread ? "Nowa zmiana" : "Przeczytane"} · {new Date(item.updatedAt).toLocaleString("pl-PL", { timeZone: "Europe/Warsaw" })}</small></div><button type="button" onClick={() => void openIntervention(item)}>{item.canSubmitSms ? "Wpisz kod" : "Otwórz zgłoszenie"}</button></li>)}</ul>}</section>}
-          {canViewResults && <section className="result-section oc-run-list"><div className="section-head"><div><p className="eyebrow">ZADANIA IMPORTU</p><h3>Postęp pojedynczych wierszy</h3></div><span>{runs.length} zadań</span></div>{!runs.length ? <p className="intervention-empty">Zadania pojawią się po ich uruchomieniu.</p> : <div className="oc-run-grid">{runs.map((run) => <button key={run.id} type="button" aria-current={selectedRun?.id === run.id ? "true" : undefined} onClick={() => void showRun(run.id)}><strong>Wiersz {run.rowNumber}</strong><span>{runOutcomeLabel(run.status, run.errorCode, runLabels[run.status] ?? run.status)}</span><small>{run.referenceDate}</small></button>)}</div>}</section>}
+          {canSeeInterventions && <section className="oc-interventions" aria-labelledby="oc-interventions-title">
+            <div className="section-head"><h3 id="oc-interventions-title">Sprawy wymagające uwagi</h3><span>{batchInterventions.length}{interventionCursor ? "+" : ""} otwartych</span></div>
+            {interventionError && <p className="error" role="alert">{interventionError}</p>}
+            {result && canBatchResume && (resumableInterventions.length > 0 || selectedReviewCount > 0) && <div className="oc-review-actions" role="group" aria-label="Ponawianie zadań">
+              <button type="button" disabled={reviewResuming || resumableInterventions.length === 0 || resumableInterventions.every((item) => selectedReviews?.has(item.runId))} onClick={() => selectReviewRows(result.id, resumableInterventions, true)}>Zaznacz dostępne z tej strony</button>
+              {selectedReviewCount > 0 && <button type="button" disabled={reviewResuming} onClick={() => setReviewSelection(null)}>Wyczyść wybór</button>}
+              <button type="button" disabled={reviewResuming || !csrfToken || !selectedReviewCount} onClick={() => void resumeSelectedReviews(result.id, [...(selectedReviews?.values() ?? [])])}>
+                {reviewResuming ? "Wznawianie…" : `Ponów zaznaczone${selectedReviewCount ? ` (${selectedReviewCount})` : ""}`}
+              </button>
+            </div>}
+            {reviewOutcome && <div className="oc-review-outcome" role="status">
+              <p>{polishCount(reviewOutcome.resumed, "zadanie przyjęte", "zadania przyjęte", "zadań przyjętych")} do ponowienia. {polishCount(reviewOutcome.failures.length, "wiersz", "wiersze", "wierszy")} do sprawdzenia.</p>
+              {reviewOutcome.failures.length > 0 && <ul>{reviewOutcome.failures.map((item, index) => <li key={index}>Wiersz {item.rowNumber} · {item.message}</li>)}</ul>}
+            </div>}
+            {batchInterventions.length === 0 ? <p className="intervention-empty">Na tej stronie nie ma otwartych zgłoszeń.</p> : <ul className="intervention-list">{batchInterventions.map((item) => <li key={item.interventionId} className={item.isUnread ? "intervention-item unread" : "intervention-item"}>
+              {result && canBatchResume && item.canResumeReview && <label className="oc-review-select">
+                <input type="checkbox" aria-label={`Zaznacz wiersz ${item.rowNumber} do ponowienia`} checked={selectedReviews?.has(item.runId) ?? false} disabled={reviewResuming} onChange={(event) => selectReviewRows(result.id, [item], event.target.checked)} />
+              </label>}
+              <div className="intervention-copy">
+                <strong>{item.compensaStartUnconfirmed ? "Niepotwierdzone rozpoczęcie sprawy" : interventionLabels[item.reasonCode ?? ""] ?? interventionLabels[item.kind] ?? "Wymaga sprawdzenia"}</strong>
+                <span>Wiersz {item.rowNumber} · {item.portal === "pzu" ? "PZU Everest" : item.portal === "compensa" ? "Compensa" : "platforma"}</span>
+                {item.compensaStartUnconfirmed && <small>Sprawdź z administratorem lub menedżerem, czy sprawa powstała w Compensie.</small>}
+                <small>{item.isUnread ? "Nowa zmiana" : "Przeczytane"} · {new Date(item.updatedAt).toLocaleString("pl-PL", { timeZone: "Europe/Warsaw" })}</small>
+              </div>
+              <button type="button" onClick={() => void openIntervention(item)}>{item.canSubmitSms ? "Wpisz kod" : "Otwórz zgłoszenie"}</button>
+            </li>)}</ul>}
+            {result && (interventionPageCursor || interventionCursor) && <div className="oc-review-actions" role="group" aria-label="Strony zgłoszeń">
+              {interventionPageCursor && <button type="button" onClick={() => changeInterventionPage(result.id, null)}>Poprzednie zgłoszenia</button>}
+              {interventionCursor && <button type="button" onClick={() => changeInterventionPage(result.id, interventionCursor)}>Następne zgłoszenia</button>}
+            </div>}
+          </section>}
+          {canViewResults && <details key={result?.id} className="result-section oc-run-list">
+            <summary><span>Postęp pojedynczych wierszy</span><small>{polishCount(runs.length, "zadanie", "zadania", "zadań")}</small></summary>
+            {runs.length === 0 ? <p className="intervention-empty">Zadania pojawią się po ich uruchomieniu.</p> : <div className="oc-run-grid" role="region" aria-label="Zadania importu" tabIndex={0}>
+              {runs.map((run) => <button key={run.id} type="button" aria-current={selectedRun?.id === run.id ? "true" : undefined} onClick={() => void showRun(run.id)}>
+                <strong>Wiersz {run.rowNumber}</strong><span>{runOutcomeLabel(run.status, run.errorCode, runLabels[run.status] ?? run.status)}</span><small>{run.referenceDate}</small>
+              </button>)}
+            </div>}
+          </details>}
           {runDetail}
           {smsDialog}
         </>}

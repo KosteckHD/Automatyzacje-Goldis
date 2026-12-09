@@ -162,16 +162,35 @@
 .oc-step-panel-content .row-tools .row-search input[type="search"] { width: min(100%, 280px); min-width: 220px; }
 .oc-step-panel-content .row-tools button { min-height: 44px; padding: 7px 9px; border: 1px solid var(--oc-control-border); border-radius: 5px; background: #18181e; color: var(--oc-text); }
 .oc-step-panel-content .oc-interventions, .oc-step-panel-content .oc-run-list, .oc-step-panel-content .oc-run-detail, .oc-step-panel-content .oc-result-detail { margin-top: 16px; padding: 17px; border: 1px solid var(--oc-line); border-radius: 7px; background: #131318; }
-.oc-step-panel-content .oc-interventions>.section-head, .oc-step-panel-content .oc-run-list>.section-head { margin-bottom: 12px; }
+.oc-step-panel-content .oc-interventions>.section-head { margin-bottom: 12px; }
 .oc-step-panel-content .oc-interventions .intervention-list { margin-top: 8px; }
 .oc-step-panel-content .oc-interventions .intervention-item { border-color: var(--oc-line); }
 .oc-step-panel-content .oc-interventions .intervention-item.unread { background: #d9b65f0d; }
-.oc-step-panel-content .oc-run-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
-.oc-step-panel-content .oc-run-grid button { display: grid; grid-template-columns: 1fr auto; gap: 6px 10px; text-align: left; }
+.oc-review-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-block: 8px; }
+.oc-review-actions button { min-height: 36px; padding: 6px 10px; border: 1px solid var(--oc-control-border); border-radius: 5px; background: var(--oc-raised); color: var(--oc-text); font: inherit; font-size: .75rem; cursor: pointer; }
+.oc-review-actions button:disabled { opacity: .6; cursor: default; }
+.oc-review-actions button:focus-visible, .oc-review-select input:focus-visible, .oc-run-list summary:focus-visible, .oc-run-grid:focus-visible { outline: 2px solid var(--oc-gold); outline-offset: 2px; }
+.oc-review-select { display: grid; place-items: center; min-width: 32px; min-height: 36px; cursor: pointer; }
+.oc-review-select input { width: 1rem; height: 1rem; margin: 0; accent-color: var(--oc-gold); }
+.oc-interventions .intervention-item:has(.oc-review-select) { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 8px; }
+.oc-review-outcome { color: var(--oc-text); font-size: .78rem; }
+.oc-review-outcome ul { padding-inline-start: 1.25rem; }
+.oc-step-panel-content .oc-run-list { padding-block: 9px; }
+.oc-run-list summary { min-height: 36px; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; cursor: pointer; }
+.oc-run-list summary::-webkit-details-marker { display: none; }
+.oc-run-list summary::before { content: ""; width: 7px; height: 7px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); }
+.oc-run-list[open] summary::before { transform: rotate(45deg); }
+.oc-run-list summary span { font-size: .9rem; font-weight: 700; }
+.oc-run-list summary small { margin-inline-start: auto; color: var(--oc-muted); }
+.oc-step-panel-content .oc-run-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 8px; margin: 8px 0; max-height: 22rem; overflow: auto; }
+.oc-step-panel-content .oc-run-grid button { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; text-align: left; }
 .oc-step-panel-content .oc-run-grid button[aria-current="true"] { border-color: var(--oc-gold); background: #d9b65f0d; }
 .oc-step-panel-content .oc-run-grid button strong { color: var(--oc-text); font-size: .76rem; }
-.oc-step-panel-content .oc-run-grid button span { text-align: right; }
-.oc-step-panel-content .oc-run-grid button small { grid-column: 1/-1; color: var(--oc-muted); }
+.oc-step-panel-content .oc-run-grid button small { margin-inline-start: auto; color: var(--oc-muted); }
+@media (max-width: 520px) {
+  .oc-interventions .intervention-item:has(.oc-review-select) { grid-template-columns: auto minmax(0, 1fr); }
+  .oc-interventions .intervention-item:has(.oc-review-select) > button { grid-column: 2; }
+}
 .oc-step-panel-content .oc-run-detail>div:first-child>p:last-child, .oc-step-panel-content .oc-result-detail p { color: var(--oc-muted); font-size: .77rem; }
 .oc-step-panel-content .oc-results>p { color: var(--oc-muted); font-size: .77rem; }
 .oc-step-panel-content .oc-results table button { padding: 6px 9px; }

@@ -83,6 +83,17 @@ async function main() {
     let allowReview = false;
     let reviewResponseStatus = 201;
     let reviewRequests = 0;
+    let batchRetry = false;
+    const batchRetried = new Set();
+    const batchRetryPayloads = [];
+    const retryItems = [16, 20].map((rowNumber) => ({
+      interventionId: `12340000-0000-4000-8000-0000000000${rowNumber}`,
+      runId: `56780000-0000-4000-8000-0000000000${rowNumber}`,
+      batchId, rowNumber, kind: rowNumber === 16 ? "identity_review" : "portal_error", portal: "pzu",
+      reasonCode: rowNumber === 16 ? "IDENTITY_AMBIGUOUS" : "PORTAL_FAILURE", fieldCode: null,
+      status: "open", revision: 3, createdAt: "2026-10-06T10:00:00.000Z", updatedAt: "2026-10-06T10:00:00.000Z",
+      isUnread: true, canSubmitSms: false, canResumeReview: true,
+    }));
     const submissionSnapshot = () => ({ submissionId, importBatchId: batchId, toolId: "oc-policy-verification", referenceDate: "2026-10-06",
       resultSetId: submissionId, status: submissionCancelled ? "cancelled" : submissionStatus, version: submissionVersion,
       counts: { selectedRows: 2, uniqueGroups: 2, items: { review: 0, excluded: 0, waiting: 2, running: 0, waiting_attention: 0, completed: 0, no_matching_policies: 0, failed: 0, cancelled: submissionCancelled ? 2 : 0, blocked: 0 }, groups: { pending: 0, waiting: 2, accepted: 0, blocked: 0, cancelled: submissionCancelled ? 2 : 0, completed: 0, no_matching_policies: 0, failed: 0, waiting_attention: 0, running: 0 } }, createdAt: "2026-10-06T10:00:00.000Z", updatedAt: "2026-10-06T10:00:00.000Z" });
@@ -134,6 +145,7 @@ async function main() {
         body = { openCount: 0, unreadCount: 0, smsCount: 0 };
       } else if (url.pathname === "/api/interventions") {
         body = { items: uncertainIntervention ? [{ interventionId: uncertainInterventionId, runId: uncertainRunId, batchId, rowNumber: 2, kind: "portal_error", portal: "compensa", reasonCode: "MANUAL_DATA_REQUIRED", fieldCode: "PORTAL_ACTION_REVIEW", compensaStartUnconfirmed: true, status: "open", revision: 1, createdAt: "2026-10-06T10:00:00.000Z", updatedAt: "2026-10-06T10:00:00.000Z", isUnread: true, canSubmitSms: false, canResumeReview: false }] : [], nextCursor: null };
+        if (batchRetry && url.searchParams.get("batchId") === batchId) body.items.push(...retryItems.filter((item) => !batchRetried.has(item.runId)));
       } else if (url.pathname === `/api/interventions/${uncertainInterventionId}/read` && method === "POST") {
         body = { ok: true };
       } else if (url.pathname === "/api/imports" && method === "GET") {
@@ -175,6 +187,18 @@ async function main() {
         await new Promise((resolveDelay) => setTimeout(resolveDelay, 200));
         status = reviewResponseStatus;
         body = status === 409 ? { message: "Stan zadania zmienił się. Odśwież zgłoszenie." } : {};
+      } else if (batchRetry && method === "POST" && retryItems.some((item) => url.pathname === `/api/runs/${item.runId}/resume-review`)) {
+        const item = retryItems.find((item) => url.pathname === `/api/runs/${item.runId}/resume-review`);
+        assert.equal(request.headers()["x-csrf-token"], csrfToken);
+        batchRetryPayloads.push({ runId: item.runId, selection: request.postDataJSON() });
+        if (item.rowNumber === 16) {
+          batchRetried.add(item.runId);
+          status = 201;
+          body = { id: item.runId, batchId, rowNumber: item.rowNumber, status: "pzu_login", referenceDate: "2026-10-06" };
+        } else {
+          status = 409;
+          body = { message: "Zgłoszenie zmieniło się. Sprawdź jego aktualny stan." };
+        }
       } else if (url.pathname === `/api/imports/${batchId}/enrichment`) {
         body = enrichmentReview;
       } else if (url.pathname === `/api/imports/${batchId}/enrichment-jobs`) {
@@ -190,7 +214,8 @@ async function main() {
         body = { preparationId, status: preparation.status, page: currentPage, pageSize: 50, total: filtered.length, search: query,
           rows: filtered.slice((currentPage - 1) * 50, currentPage * 50) };
       } else if (url.pathname === `/api/runs` && url.searchParams.get("batchId") === batchId) {
-        body = [];
+        body = batchRetry ? retryItems.map((item) => ({ id: item.runId, batchId, rowNumber: item.rowNumber,
+          referenceDate: "2026-10-06", status: batchRetried.has(item.runId) ? "pzu_login" : "identity_review", errorCode: item.reasonCode })) : [];
       } else if (url.pathname === `/api/imports/${batchId}/run-submissions/preview` && method === "POST") {
         previewRequest = { headers: request.headers(), body: request.postDataJSON() };
         const selectedRows = previewRequest.body.rowNumbers ?? Array.from({ length: previewRequest.body.toRow - previewRequest.body.fromRow + 1 }, (_, index) => previewRequest.body.fromRow + index);
@@ -300,7 +325,7 @@ async function main() {
     await page.setViewportSize({ width: 1600, height: 1000 });
     const expected = [
       ["upload", "Dodaj bazę transportową"], ["validation", "Kontrola danych"], ["regon", "Uzupełnianie REGON"],
-      ["deduplication", "Deduplikacja"], ["selection", "Wybór wierszy"], ["launch", "Podsumowanie i start"],
+      ["deduplication", "Sprawdzenie firm"], ["selection", "Wybór wierszy"], ["launch", "Podsumowanie i start"],
       ["progress", "Przebieg zadań"], ["results", "Wyniki i eksport"],
     ];
     for (const [key, heading] of expected) {
@@ -511,6 +536,27 @@ async function main() {
     reviewResponseStatus = 409;
     await reviewButton.click();
     await page.getByRole("alert").getByText("Stan zadania zmienił się. Odśwież zgłoszenie.").waitFor({ state: "visible" });
+    batchRetry = true;
+    await page.reload();
+    await page.getByRole("checkbox", { name: "Zaznacz wiersz 16 do ponowienia" }).waitFor({ state: "visible" });
+    assert.equal(await page.getByRole("checkbox", { name: "Zaznacz wiersz 2 do ponowienia" }).count(), 0, "niepewny zapis nie jest oferowany do ponowienia");
+    const taskList = page.locator(".oc-run-list");
+    assert.equal(await taskList.locator("button").first().isVisible(), false);
+    await taskList.locator("summary").focus();
+    await page.keyboard.press("Enter");
+    await taskList.getByRole("button", { name: /Wiersz 16/ }).waitFor({ state: "visible" });
+    await taskList.locator("summary").click();
+    assert.equal(await taskList.locator("button").first().isVisible(), false);
+    for (const width of [320, 1600]) {
+      await page.setViewportSize({ width, height: 900 });
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
+      await page.locator(".oc-interventions").screenshot({ path: resolve(evidenceDir, `retry-rows-${width}.png`) });
+    }
+    await page.getByRole("button", { name: "Zaznacz dostępne z tej strony" }).click();
+    await page.getByRole("button", { name: "Ponów zaznaczone (2)" }).click();
+    await page.getByText("1 zadanie przyjęte do ponowienia. 1 wiersz do sprawdzenia.").waitFor({ state: "visible" });
+    assert.deepEqual(batchRetryPayloads, retryItems.map((item) => ({ runId: item.runId, selection: { interventionId: item.interventionId, revision: item.revision } })));
+    await page.getByText("Wiersz 20 · Zgłoszenie zmieniło się.", { exact: false }).waitFor({ state: "visible" });
     await page.goto(`${base}/tools/oc-policy-verification?view=legacy`);
     await page.getByRole("heading", { name: "Weryfikacja danych transportowych", exact: true }).waitFor({ state: "visible" });
     for (const [width, height] of [[320, 844], [375, 844], [390, 844], [768, 844], [1024, 768], [1366, 768], [1440, 900], [1920, 1080]]) {

@@ -46,6 +46,7 @@ export type InterventionListQuery = {
   status: string;
   portal: string | null;
   kind: string | null;
+  batchId: string | null;
   cursorCreated: string | null;
   cursorId: string | null;
   fetchLimit: number;
@@ -104,6 +105,7 @@ export class InterventionRepository {
          ) latest_fields
        ) ov ON true
        WHERE b.tenant_id = :tenantId ${ownerFilter} ${toolFilter}
+         AND (:batchId IS NULL OR r.batch_id = :batchId)
          AND (:status = 'all' OR mi.status = :status)
          AND (:portal IS NULL OR mi.portal = :portal)
          AND (:kind IS NULL OR mi.kind = :kind)
@@ -117,6 +119,7 @@ export class InterventionRepository {
           isAdmin: query.role === "admin",
           portal: query.portal,
           kind: query.kind,
+          batchId: query.batchId,
           cursorCreated: query.cursorCreated,
           cursorId: query.cursorId,
           fetchLimit: query.fetchLimit,

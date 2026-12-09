@@ -2,6 +2,7 @@ import { BadRequestException, Inject, Injectable } from "@nestjs/common";
 import { type InterventionListRow, InterventionRepository } from "./interventions.repository";
 import { canResumeManualIntervention } from "./manual-data.contract";
 import { canRetrySms } from "./sms-retry-policy";
+import { canRecheckPortalIntervention } from "../review/public";
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const statuses = new Set(["open", "resolved", "cancelled", "expired", "all"]);
@@ -16,7 +17,7 @@ export class InterventionService {
 
   async list(
     input: { tenantId: string; userId: string; role: string },
-    query: { status?: string; portal?: string; kind?: string; limit?: string; cursor?: string },
+    query: { status?: string; portal?: string; kind?: string; limit?: string; cursor?: string; batchId?: string },
   ) {
     const status = query.status ?? "open";
     const limit = query.limit === undefined ? 20 : Number(query.limit);
@@ -25,6 +26,7 @@ export class InterventionService {
       !Number.isInteger(limit) ||
       limit < 1 ||
       limit > 100 ||
+      (query.batchId !== undefined && (typeof query.batchId !== "string" || !uuidPattern.test(query.batchId))) ||
       (query.portal !== undefined && !portals.has(query.portal)) ||
       (query.kind !== undefined && !kinds.has(query.kind))
     ) {
@@ -56,6 +58,7 @@ export class InterventionService {
       status,
       portal: query.portal ?? null,
       kind: query.kind ?? null,
+      batchId: query.batchId ?? null,
       cursorCreated: cursor?.createdAt ?? null,
       cursorId: cursor?.interventionId ?? null,
       fetchLimit: limit + 1,
@@ -148,9 +151,8 @@ export class InterventionService {
           retryCount: Number(row.retryCount),
         }),
       canResumeReview:
-        row.canViewResults &&
-        isRunStarter &&
-        canResumeManualIntervention({
+        row.status === "open" && row.canViewResults && row.canExecute && ["admin", "manager"].includes(input.role) &&
+        (canResumeManualIntervention({
           role: input.role,
           isRunStarter,
           runStatus: row.runStatus,
@@ -160,7 +162,16 @@ export class InterventionService {
           manualDataVersion: Number(row.manualDataVersion),
           overrideVersion: row.overrideVersion === null ? null : Number(row.overrideVersion),
           fields: row.overrideFields,
-        }),
+        }) || ((isRunStarter || row.runStatus === "identity_review") && canRecheckPortalIntervention({
+          role: input.role,
+          runStatus: row.runStatus,
+          portal: row.portal,
+          kind: row.kind,
+          reasonCode: row.reasonCode,
+          fieldCode: row.fieldCode,
+          lastSafeStep: row.lastSafeStep,
+          externalCaseRef: row.externalCaseRef,
+        }))),
     };
   }
 }

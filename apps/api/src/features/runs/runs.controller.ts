@@ -18,7 +18,7 @@ import { recordAuditEvent } from "../audit/public";
 import { readSessionPrincipal, SessionGuard, verifyCsrfRequest } from "../auth/public";
 import { PermissionGuard, RequirePermission } from "../authorization/public";
 import { ArtifactDownloadError, artifactDownloadHeaders } from "../results/public";
-import { validateRunControlRequest } from "./run-control.dto";
+import { validateRunControlRequest, validateRunReviewSelection } from "./run-control.dto";
 import { RunService } from "./runs.service";
 
 @Controller("runs")
@@ -131,10 +131,10 @@ export class RunController {
 
   @Post(":id/resume-review")
   @RequirePermission("run:manual_data", "route-run")
-  resumeReview(@Param("id") id: string, @Req() req: Request) {
+  resumeReview(@Param("id") id: string, @Body() body: unknown, @Req() req: Request) {
     if (!verifyCsrfRequest(req)) throw new ForbiddenException("Wymagany jest poprawny token CSRF");
     const principal = readSessionPrincipal(req);
     if (!principal) throw new ForbiddenException();
-    return this.runs.resumeReview(id, { tenantId: principal.tenantId, actorUserId: principal.userId, role: principal.role });
+    return this.runs.resumeReview(id, { tenantId: principal.tenantId, actorUserId: principal.userId, role: principal.role }, validateRunReviewSelection(body));
   }
 }
