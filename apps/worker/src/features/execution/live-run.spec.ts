@@ -71,7 +71,7 @@ test("a lost execution lease stops SMS observation and removes the pending code 
 });
 
 /** Unit regression for the production state loop. Portal/DB integration is a separate gate. */
-function fixture(initial: RunStatus, safeStep: string | null = null, initialErrorCode = "SMS_RETRY_QUEUED") {
+function fixture(initial: RunStatus, safeStep: string | null = null, initialErrorCode = "SMS_RETRY_QUEUED", pzuWaitingForSms = true) {
   let status = initial;
   let errorCode: string | null = initialErrorCode;
   let delivered = 0; let saved = 0; let resent = 0; let reopened = 0; let sms = 0; let searches = 0; let interventions = 0;
@@ -100,7 +100,7 @@ function fixture(initial: RunStatus, safeStep: string | null = null, initialErro
     pzuSession: session, compensaSession: session,
     everest: { findIdentity: async () => {
       searches++;
-      return searches === 1 ? { kind: "waiting_for_sms", portal: "pzu" } : { kind: "matched", identity };
+      return pzuWaitingForSms && searches === 1 ? { kind: "waiting_for_sms", portal: "pzu" } : { kind: "matched", identity };
     } },
     awaitSms: async () => { sms++; return true; },
     form: { prepareInsuredForm: async (_context: unknown, _identity: unknown, _signal: AbortSignal, requireExisting?: boolean) => {
@@ -204,6 +204,15 @@ test("admin PZU session recheck opens a fresh application entry before continuin
   await state.processor.process(runId, { lease, signal: new AbortController().signal, intent: "resume_review" });
   assert.equal(state.summary().reopened, 1);
   assert.equal(state.summary().resent, 0);
+  assert.equal(state.summary().status, "completed");
+});
+
+test("a matching review resumes Everest search without reopening an authenticated session", async () => {
+  const state = fixture("everest_search", null, "REVIEW_RETRY_QUEUED", false);
+  await state.processor.process(runId, { lease, signal: new AbortController().signal, intent: "resume_review" });
+  assert.equal(state.summary().reopened, 0);
+  assert.equal(state.summary().searches, 1);
+  assert.equal(state.summary().sms, 0);
   assert.equal(state.summary().status, "completed");
 });
 

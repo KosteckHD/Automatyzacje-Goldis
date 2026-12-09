@@ -4,6 +4,7 @@ import { canRecheckPortalIntervention } from "./portal-review-contract";
 
 const base = {
   role: "admin",
+  isRunStarter: true,
   runStatus: "waiting_for_manual_data",
   portal: "compensa",
   kind: "portal_error",
@@ -107,4 +108,15 @@ test("Everest identity review can rerun matching only before any Compensa checkp
     { fieldCode: "EXPECTED_PERSON" }, { lastSafeStep: "compensa_start_intent" }, { externalCaseRef: "CASE/1" }]) {
     assert.equal(canRecheckPortalIntervention({ ...review, ...patch }), false, JSON.stringify(patch));
   }
+});
+
+test("another user's expired PZU session can be reviewed without granting access to SMS retry or Compensa recovery", () => {
+  const recovery = { ...base, isRunStarter: false, portal: "pzu", kind: "portal_error", reasonCode: "PORTAL_SESSION_EXPIRED",
+    fieldCode: null, lastSafeStep: null, externalCaseRef: null };
+  assert.equal(canRecheckPortalIntervention(recovery), true);
+  for (const patch of [{ role: "operator" }, { kind: "sms", reasonCode: "SMS_DELIVERY_UNCERTAIN" },
+    { reasonCode: "PORTAL_FAILURE" }, { externalCaseRef: "CASE/1" }, { lastSafeStep: "compensa_start_intent" }]) {
+    assert.equal(canRecheckPortalIntervention({ ...recovery, ...patch }), false, JSON.stringify(patch));
+  }
+  assert.equal(canRecheckPortalIntervention({ ...base, isRunStarter: false }), false);
 });

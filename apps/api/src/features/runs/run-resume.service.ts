@@ -157,6 +157,7 @@ export class RunResumeService {
         incident &&
         canRecheckPortalIntervention({
           role: actor.role,
+          isRunStarter,
           runStatus: current.status,
           portal: incident.portal,
           kind: incident.kind,
@@ -165,7 +166,7 @@ export class RunResumeService {
           lastSafeStep: current.lastSafeStep,
           externalCaseRef: current.externalCaseRef,
         });
-      if (!isRunStarter && !(portalRecheck && current.status === "identity_review")) {
+      if (!isRunStarter && !portalRecheck) {
         throw new ForbiddenException("Tylko osoba uruchamiająca może obsłużyć zgłoszenie");
       }
       if (selection && (incident?.interventionId !== selection.interventionId || Number(incident.revision) !== selection.revision)) {
@@ -197,7 +198,7 @@ export class RunResumeService {
       const now = new Date();
       const pzuSessionRecheck = portalRecheck && incident.portal !== "compensa";
       const next =
-        incident.fieldCode === "EXPECTED_PERSON"
+        incident.fieldCode === "EXPECTED_PERSON" || (portalRecheck && current.status === "identity_review")
           ? "everest_search"
           : incident.portal === "pzu" || pzuSessionRecheck
             ? "pzu_login"

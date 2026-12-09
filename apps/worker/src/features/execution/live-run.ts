@@ -327,15 +327,15 @@ export class LiveRunProcessor {
         const portal: Portal = status === "pzu_login" ? "pzu" : "compensa";
         const session = portal === "pzu" ? this.pzuSession : this.compensaSession;
         await this.assertLease();
-        // An expired MFA iframe can outlive the outer PZU/F5 login session.
-        // Restart the application entry before any new challenge so a code
-        // cannot be posted back through the stale parent document.
-        const reopened = await session.reopenAfterSmsTimeout();
+        // A review can keep a verified PZU application page. An explicit SMS retry
+        // always opens a fresh parent document before creating the next challenge.
+        const reopened = await session.reopenAfterSmsTimeout(intent === "resume_review" && portal === "pzu");
         if (reopened === "navigation_error"
           || reopened === "access_denied" || reopened === "unknown") {
           await this.repository.pauseForReview(runId, status, "waiting_for_manual_data", {
             portal, kind: "portal_error", reasonCode: "PORTAL_SESSION_EXPIRED",
           });
+          console.warn("PORTAL_SESSION_RECHECK", JSON.stringify({ task: runId.slice(0, 8), portal, outcome: reopened }));
           return;
         }
         if (reopened === "login_required") session.resetLoginAttempt();

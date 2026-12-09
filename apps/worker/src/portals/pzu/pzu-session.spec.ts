@@ -97,6 +97,28 @@ test("PZU recognizes an HTTP 403 page even when its configured denied selector i
   } finally { await browser.close(); await rm(directory, { recursive: true, force: true }); }
 });
 
+test("PZU review keeps a verified active session, but replaces an SMS page", {
+  skip: process.env.PLAYWRIGHT_INTEGRATION !== "1",
+}, async () => {
+  const directory = await mkdtemp(join(tmpdir(), "goldis-pzu-reuse-review-"));
+  const browser = new BrowserSession({ profileDirectory: directory });
+  try {
+    const page = await browser.page("pzu");
+    let entries = 0;
+    await page.route("https://goldis.test/**", route => {
+      const body = ++entries === 1 ? '<main data-screen="home">Everest</main>' : '<main data-screen="login">Logowanie</main>';
+      return route.fulfill({ contentType: "text/html", body });
+    });
+    await page.goto(url);
+    const session = new PzuEverestSession(browser, options);
+    assert.equal(await session.reopenAfterSmsTimeout(true), "authenticated");
+    assert.equal(entries, 1);
+    await page.setContent('<main data-screen="sms">Oczekuje na kod</main>');
+    assert.equal(await session.reopenAfterSmsTimeout(true), "login_required");
+    assert.equal(entries, 2);
+  } finally { await browser.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
 test("PZU SMS retry replaces the stale outer document and waits for the new MFA screen", {
   skip: process.env.PLAYWRIGHT_INTEGRATION !== "1",
 }, async () => {

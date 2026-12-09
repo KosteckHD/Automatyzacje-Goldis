@@ -74,8 +74,9 @@ export class RunsReadService {
                 overrideVersion: manualOverride?.version ?? null,
                 fields: manualOverride?.fields ?? null,
               }) ||
-              ((isRunStarter || run.status === "identity_review") && canRecheckPortalIntervention({
+              canRecheckPortalIntervention({
                 role: role ?? "",
+                isRunStarter,
                 runStatus: run.status,
                 portal: incident.portal,
                 kind: incident.kind,
@@ -83,7 +84,7 @@ export class RunsReadService {
                 fieldCode: incident.fieldCode,
                 lastSafeStep: run.lastSafeStep,
                 externalCaseRef: run.externalCaseRef,
-              })),
+              }),
           }
         : null,
       events: events.map((event) => ({

@@ -162,8 +162,9 @@ export class InterventionService {
           manualDataVersion: Number(row.manualDataVersion),
           overrideVersion: row.overrideVersion === null ? null : Number(row.overrideVersion),
           fields: row.overrideFields,
-        }) || ((isRunStarter || row.runStatus === "identity_review") && canRecheckPortalIntervention({
+        }) || canRecheckPortalIntervention({
           role: input.role,
+          isRunStarter,
           runStatus: row.runStatus,
           portal: row.portal,
           kind: row.kind,
@@ -171,7 +172,7 @@ export class InterventionService {
           fieldCode: row.fieldCode,
           lastSafeStep: row.lastSafeStep,
           externalCaseRef: row.externalCaseRef,
-        }))),
+        })),
     };
   }
 }

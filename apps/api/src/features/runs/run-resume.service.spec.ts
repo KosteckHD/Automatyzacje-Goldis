@@ -199,11 +199,26 @@ test("an administrator can recheck an operator's unresolved Everest match before
   await assert.rejects(service.resumeReview(runId, actor, { interventionId: incident.interventionId, revision: 2 }), /Zgłoszenie zmieniło się/);
   assert.equal(calls.includes("save-run"), false);
   const result = await service.resumeReview(runId, actor, { interventionId: incident.interventionId, revision: 1 });
-  assert.equal(result.status, "pzu_login");
+  assert.equal(result.status, "everest_search");
   assert.equal(run.currentAuthChallengeId, null);
   assert.equal(calls.filter(call => call === `dispatch:${runId}:resume_review`).length, 1);
   assert.equal(incident.status, "resolved");
   await assert.rejects(service.resumeReview(runId, actor));
+  assert.equal(calls.filter(call => call === `dispatch:${runId}:resume_review`).length, 1);
+});
+
+test("an administrator can recover an expired PZU session on an operator's run before a case exists", async () => {
+  const run = createRun({ status: "waiting_for_manual_data", errorCode: "PORTAL_SESSION_EXPIRED",
+    startedByUserId: "88888888-8888-4888-8888-888888888888" });
+  const incident = { interventionId: "66666666-6666-4666-8666-666666666666", kind: "portal_error",
+    portal: "pzu", reasonCode: "PORTAL_SESSION_EXPIRED", fieldCode: null,
+    status: "open", revision: 1, assigneeUserId: null, priority: "normal" };
+  const blocked = createService(run, incident, { challengeId, status: "submitted" });
+  await assert.rejects(blocked.service.resumeReview(runId, actor));
+  assert.equal(blocked.calls.includes("save-run"), false);
+  const { service, calls } = createService(run, incident);
+  await assert.rejects(service.resumeReview(runId, { ...actor, role: "operator" }));
+  assert.equal((await service.resumeReview(runId, actor)).status, "pzu_login");
   assert.equal(calls.filter(call => call === `dispatch:${runId}:resume_review`).length, 1);
 });
 

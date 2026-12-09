@@ -2,6 +2,7 @@
 export function canRecheckPortalIntervention(
   input: Readonly<{
     role: string;
+    isRunStarter: boolean;
     runStatus: string;
     portal: string | null;
     kind: string;
@@ -17,6 +18,8 @@ export function canRecheckPortalIntervention(
       && input.fieldCode === null && input.lastSafeStep === null && input.externalCaseRef === null;
   }
   if (input.runStatus !== "waiting_for_manual_data") return false;
+  if (!input.isRunStarter && !(input.portal === "pzu" && input.kind === "portal_error"
+    && input.reasonCode === "PORTAL_SESSION_EXPIRED")) return false;
   // Recheck authentication after an administrator has inspected an uncertain
   // code delivery. This never retries the code or resumes an external case.
   if (input.portal === "pzu") return input.fieldCode === null

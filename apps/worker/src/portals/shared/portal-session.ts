@@ -162,11 +162,12 @@ export class PortalSession {
     this.loginAttempted = false;
   }
 
-  /** Starts a fresh portal login cycle after an operator has closed an expired SMS incident. */
-  async reopenAfterSmsTimeout(): Promise<PortalSessionState> {
-    this.resetLoginAttempt();
+  /** Reopens the portal entry for login recovery. A review can keep a verified application page. */
+  async reopenAfterSmsTimeout(reuseAuthenticated = false): Promise<PortalSessionState> {
     const page = await this.browser.page(this.portal);
     try {
+      if (reuseAuthenticated && await this.readState(page).catch(() => "unknown") === "authenticated") return "authenticated";
+      this.resetLoginAttempt();
       await this.options.beforeAction?.();
       await page.goto(this.options.entryUrl, { waitUntil: "domcontentloaded" });
       const state = await this.ensureAuthenticated();
