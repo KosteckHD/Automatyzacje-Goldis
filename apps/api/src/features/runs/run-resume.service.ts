@@ -142,26 +142,20 @@ export class RunResumeService {
     return summarizeRun(run);
   }
 
-  async resumeReview(runId: string, actor: AuditActorContext) {
+  async resumeReview(runId: string, actor: AuditActorContext & { role: string }) {
     this.validateRunId(runId);
     const run = await this.repository.transaction(async (transaction) => {
       const current = await this.repository.lockRun(runId, transaction);
       if (!current) throw new NotFoundException("Nie znaleziono zadania");
-      if (current.startedByUserId !== actor.actorUserId) {
-        throw new ForbiddenException("Tylko osoba uruchamiająca może obsłużyć zgłoszenie");
-      }
       if (current.status !== "waiting_for_manual_data" && current.status !== "identity_review") {
         throw new ConflictException("Zadanie nie oczekuje na rozwiązanie zgłoszenia");
       }
       const incident = await this.repository.findLatestOpenIntervention(runId, transaction);
-      const override =
-        current.manualDataVersion > 0
-          ? await this.repository.findManualDataOverride(runId, current.manualDataVersion, transaction)
-          : null;
+      const isRunStarter = current.startedByUserId === actor.actorUserId;
       const portalRecheck =
         incident &&
         canRecheckPortalIntervention({
-          role: "admin",
+          role: actor.role,
           runStatus: current.status,
           portal: incident.portal,
           kind: incident.kind,
@@ -170,12 +164,19 @@ export class RunResumeService {
           lastSafeStep: current.lastSafeStep,
           externalCaseRef: current.externalCaseRef,
         });
+      if (!isRunStarter && !(portalRecheck && current.status === "identity_review")) {
+        throw new ForbiddenException("Tylko osoba uruchamiająca może obsłużyć zgłoszenie");
+      }
+      const override =
+        !portalRecheck && current.manualDataVersion > 0
+          ? await this.repository.findManualDataOverride(runId, current.manualDataVersion, transaction)
+          : null;
       if (
         !incident ||
         (!portalRecheck &&
           !canResumeManualIntervention({
-            role: "admin",
-            isRunStarter: current.startedByUserId === actor.actorUserId,
+            role: actor.role,
+            isRunStarter,
             runStatus: current.status,
             fieldCode: incident.fieldCode,
             lastSafeStep: current.lastSafeStep,

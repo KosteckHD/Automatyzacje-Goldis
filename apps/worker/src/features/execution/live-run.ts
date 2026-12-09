@@ -388,9 +388,14 @@ export class LiveRunProcessor {
           return;
         }
         if (identityDecision.disposition === "review") {
-          await this.repository.pauseForReview(runId, "everest_search", "identity_review", {
+          const paused = await this.repository.pauseForReview(runId, "everest_search", "identity_review", {
             portal: "pzu", kind: "identity_review", reasonCode: identityDecision.errorCode,
           });
+          if (paused && (result.kind === "ambiguous" || result.kind === "identity_review")) {
+            const reason = result.kind === "ambiguous" ? "multiple_matching_people"
+              : result.reason === "name_mismatch" ? result.diagnostic ?? result.reason : result.reason;
+            console.warn("EVEREST_IDENTITY_REVIEW", JSON.stringify({ task: runId.slice(0, 8), reason, candidates: result.candidateCount }));
+          }
           return;
         }
         if (result.kind !== "matched") { await this.fail(runId, "everest_search", "INPUT_INVALID"); return; }

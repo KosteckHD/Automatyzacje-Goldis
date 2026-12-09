@@ -80,7 +80,7 @@ export class EverestIdentityProvider implements IdentityProvider {
 
     const regon = context.source.effectiveRegon;
     const expectedName = (context.source.expectedPersonName ?? context.source.decisionMakerName)?.trim() || null;
-    if (!regon) return { kind: "identity_review", reason: "name_mismatch", candidateCount: 0 };
+    if (!regon) return { kind: "identity_review", reason: "name_mismatch", candidateCount: 0, diagnostic: "missing_source_regon" };
     const page = await this.browser.page("pzu");
     const selectors = this.options.selectors;
     await this.dismissKnownOverlay(page);
@@ -223,10 +223,14 @@ export class EverestIdentityProvider implements IdentityProvider {
     if (persons.length === 0) return { kind: "identity_review", reason: "missing_expected_person", candidateCount: candidates.length };
     if (!persons.some(person => person.pesel)) return { kind: "identity_review", reason: persons.some(person => person.invalidPesel) ? "invalid_pesel" : "missing_pesel", candidateCount: candidates.length };
     const linkedBusiness = candidates.filter(candidate => candidate.kind === "business" && candidate.pesel);
-    persons = persons.filter(person => person.pesel && (matchesCompany(person.name)
-      || (matchesContact(person.name) && linkedBusiness.some(business => business.pesel === person.pesel))));
+    const personsWithPesel = persons.filter(person => person.pesel);
+    persons = personsWithPesel.filter(person => matchesCompany(person.name)
+      || (matchesContact(person.name) && linkedBusiness.some(business => business.pesel === person.pesel)));
     if (persons.length === 0) {
-      return { kind: "identity_review", reason: "name_mismatch", candidateCount: candidates.length };
+      const diagnostic = personsWithPesel.every(person => !person.name) ? "missing_portal_name"
+        : personsWithPesel.some(person => matchesContact(person.name)) ? "unlinked_matching_contact"
+          : "no_verified_company_or_contact";
+      return { kind: "identity_review", reason: "name_mismatch", candidateCount: candidates.length, diagnostic };
     }
     // Several accounts with the same PESEL identify one person, not several candidates.
     let identifiers = [...new Set(persons.map(person => person.pesel!))];
@@ -236,9 +240,11 @@ export class EverestIdentityProvider implements IdentityProvider {
     }
     if (identifiers.length > 1) return { kind: "ambiguous", candidateCount: identifiers.length };
     const person = persons.find(person => person.pesel === identifiers[0])!;
-    if (context.source.expectedPersonName && !matchesContact(person.name)) return { kind: "identity_review", reason: "name_mismatch", candidateCount: candidates.length };
+    if (context.source.expectedPersonName && !matchesContact(person.name)) {
+      return { kind: "identity_review", reason: "name_mismatch", candidateCount: candidates.length, diagnostic: "confirmed_contact_mismatch" };
+    }
     if (linkedBusiness.some(business => business.pesel !== person.pesel && (matchesCompany(business.name) || matchesContact(business.name)))) {
-      return { kind: "identity_review", reason: "name_mismatch", candidateCount: candidates.length };
+      return { kind: "identity_review", reason: "name_mismatch", candidateCount: candidates.length, diagnostic: "conflicting_business_identifier" };
     }
     const contactMatched = matchesContact(person.name);
     const usesContactName = contactMatched && (comparable(person.name) === comparable(expectedName!) || comparable(person.name).startsWith(comparable(expectedName!) + " "));

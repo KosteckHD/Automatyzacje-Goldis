@@ -349,13 +349,13 @@ test("Everest pobiera PESEL z wiersza osoby fizycznej po wyszukaniu REGON", {
       kind: "ambiguous", candidateCount: 2,
     });
     assert.deepEqual(await runScenario([candidate("person", { personName: "Inna Osoba Inna Firma" })], null), {
-      kind: "identity_review", reason: "name_mismatch", candidateCount: 1,
+      kind: "identity_review", reason: "name_mismatch", candidateCount: 1, diagnostic: "no_verified_company_or_contact",
     });
     assert.deepEqual(await runScenario([candidate("person", { personName: "Inna Osoba" })]), {
-      kind: "identity_review", reason: "name_mismatch", candidateCount: 1,
+      kind: "identity_review", reason: "name_mismatch", candidateCount: 1, diagnostic: "no_verified_company_or_contact",
     });
     assert.deepEqual(await runScenario([candidate("person", { personName: "Ala Testowa Inna Firma" })]), {
-      kind: "identity_review", reason: "name_mismatch", candidateCount: 1,
+      kind: "identity_review", reason: "name_mismatch", candidateCount: 1, diagnostic: "unlinked_matching_contact",
     });
     assert.deepEqual(await runScenario([candidate("person", { pesel: null })]), {
       kind: "identity_review", reason: "missing_pesel", candidateCount: 1,
@@ -364,7 +364,7 @@ test("Everest pobiera PESEL z wiersza osoby fizycznej po wyszukaniu REGON", {
       kind: "identity_review", reason: "invalid_pesel", candidateCount: 1,
     });
     assert.deepEqual(await runScenario([candidate("person", { pesel: "90010100023" }), candidate("sole_proprietor")]), {
-      kind: "identity_review", reason: "name_mismatch", candidateCount: 2,
+      kind: "identity_review", reason: "name_mismatch", candidateCount: 2, diagnostic: "conflicting_business_identifier",
     });
     assert.deepEqual(await runScenario([candidate("unknown")]), {
       kind: "identity_review", reason: "unsupported_entity_type", candidateCount: 1,
@@ -382,7 +382,7 @@ test("Everest pobiera PESEL z wiersza osoby fizycznej po wyszukaniu REGON", {
       kind: "identity_review", reason: "invalid_pesel", candidateCount: 1,
     });
     assert.deepEqual(await runScenario([candidate("sole_proprietor", { personName: "Inna Osoba Inna Firma" })]), {
-      kind: "identity_review", reason: "name_mismatch", candidateCount: 1,
+      kind: "identity_review", reason: "name_mismatch", candidateCount: 1, diagnostic: "no_verified_company_or_contact",
     });
     assert.deepEqual(await runScenario([
       candidate("sole_proprietor"), candidate("sole_proprietor", { pesel: "90010100023" }),

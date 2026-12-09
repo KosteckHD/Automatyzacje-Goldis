@@ -11,11 +11,12 @@ export function canRecheckPortalIntervention(
     externalCaseRef: string | null;
   }>,
 ): boolean {
-  if (
-    !["admin", "manager"].includes(input.role) ||
-    input.runStatus !== "waiting_for_manual_data"
-  )
-    return false;
+  if (!["admin", "manager"].includes(input.role)) return false;
+  if (input.runStatus === "identity_review") {
+    return input.portal === "pzu" && input.kind === "identity_review" && input.reasonCode === "IDENTITY_AMBIGUOUS"
+      && input.fieldCode === null && input.lastSafeStep === null && input.externalCaseRef === null;
+  }
+  if (input.runStatus !== "waiting_for_manual_data") return false;
   // Recheck authentication after an administrator has inspected an uncertain
   // code delivery. This never retries the code or resumes an external case.
   if (input.portal === "pzu") return input.fieldCode === null

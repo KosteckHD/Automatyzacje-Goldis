@@ -74,7 +74,7 @@ export class RunService implements OnModuleInit, OnModuleDestroy {
     return this.resume.resumeAuth(id, actor);
   }
 
-  resumeReview(id: string, actor: AuditActorContext) {
+  resumeReview(id: string, actor: AuditActorContext & { role: string }) {
     return this.resume.resumeReview(id, actor);
   }
   async cancel(id: string, actor: AuditActorContext) {

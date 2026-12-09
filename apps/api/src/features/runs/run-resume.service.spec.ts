@@ -8,7 +8,7 @@ import type { RunResumeRepository } from "./run-resume.repository";
 import { RunResumeService } from "./run-resume.service";
 
 const runId = "22222222-2222-4222-8222-222222222222";
-const actor = { tenantId: "99999999-9999-4999-8999-999999999999", actorUserId: "11111111-1111-4111-8111-111111111111" };
+const actor = { tenantId: "99999999-9999-4999-8999-999999999999", actorUserId: "11111111-1111-4111-8111-111111111111", role: "admin" };
 const challengeId = "44444444-4444-4444-8444-444444444444";
 
 function createRun(overrides: Partial<AutomationRun> = {}) {
@@ -186,6 +186,24 @@ test("PZU session review starts a fresh login without reusing the invalidated MF
   assert.equal(run.pzuSmsRetryCount, 0, "session recheck does not request an additional SMS");
   assert.equal(calls.includes(`dispatch:${runId}:resume_review`), true);
   assert.equal(calls.some(call => call.startsWith("invalidate:")), false);
+});
+
+test("an administrator can recheck an operator's unresolved Everest match before Compensa", async () => {
+  const run = createRun({ status: "identity_review", errorCode: "IDENTITY_AMBIGUOUS",
+    startedByUserId: "88888888-8888-4888-8888-888888888888" });
+  const incident = { interventionId: "66666666-6666-4666-8666-666666666666",
+    kind: "identity_review", portal: "pzu", reasonCode: "IDENTITY_AMBIGUOUS", fieldCode: null,
+    status: "open", revision: 1, assigneeUserId: null, priority: "normal" };
+  const { service, calls } = createService(run, incident);
+  await assert.rejects(service.resumeReview(runId, { ...actor, role: "operator" }));
+  assert.equal(calls.includes("save-run"), false);
+  const result = await service.resumeReview(runId, actor);
+  assert.equal(result.status, "pzu_login");
+  assert.equal(run.currentAuthChallengeId, null);
+  assert.equal(calls.filter(call => call === `dispatch:${runId}:resume_review`).length, 1);
+  assert.equal(incident.status, "resolved");
+  await assert.rejects(service.resumeReview(runId, actor));
+  assert.equal(calls.filter(call => call === `dispatch:${runId}:resume_review`).length, 1);
 });
 
 for (const status of ["active", "claimed", "submitted"] as const) {

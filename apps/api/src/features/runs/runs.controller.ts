@@ -135,6 +135,6 @@ export class RunController {
     if (!verifyCsrfRequest(req)) throw new ForbiddenException("Wymagany jest poprawny token CSRF");
     const principal = readSessionPrincipal(req);
     if (!principal) throw new ForbiddenException();
-    return this.runs.resumeReview(id, { tenantId: principal.tenantId, actorUserId: principal.userId });
+    return this.runs.resumeReview(id, { tenantId: principal.tenantId, actorUserId: principal.userId, role: principal.role });
   }
 }

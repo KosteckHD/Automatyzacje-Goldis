@@ -98,3 +98,13 @@ test("a reviewed PZU portal failure can retry entry only before an external case
     }
   }
 });
+
+test("Everest identity review can rerun matching only before any Compensa checkpoint", () => {
+  const review = { ...base, runStatus: "identity_review", portal: "pzu", kind: "identity_review",
+    reasonCode: "IDENTITY_AMBIGUOUS", fieldCode: null, lastSafeStep: null, externalCaseRef: null };
+  for (const role of ["admin", "manager"]) assert.equal(canRecheckPortalIntervention({ ...review, role }), true);
+  for (const patch of [{ role: "operator" }, { portal: "compensa" }, { reasonCode: "IDENTITY_NOT_FOUND" },
+    { fieldCode: "EXPECTED_PERSON" }, { lastSafeStep: "compensa_start_intent" }, { externalCaseRef: "CASE/1" }]) {
+    assert.equal(canRecheckPortalIntervention({ ...review, ...patch }), false, JSON.stringify(patch));
+  }
+});

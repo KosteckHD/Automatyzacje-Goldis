@@ -144,7 +144,7 @@ test("POST /api/runs/:id/cancel wymaga CSRF i przekazuje anulowanie", async () =
       status: "everest_search",
       errorCode: "REVIEW_RETRY_QUEUED",
     });
-    assert.deepEqual(reviewed, [[runId, { tenantId, actorUserId: userId }]]);
+    assert.deepEqual(reviewed, [[runId, { tenantId, actorUserId: userId, role: "admin" }]]);
 
     const pauseUrl = `http://127.0.0.1:${address.port}/api/runs/${runId}/pause`;
     assert.equal((await fetch(pauseUrl, { method: "POST", headers: { cookie: signedCookie() } })).status, 403);

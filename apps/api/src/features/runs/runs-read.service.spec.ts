@@ -22,6 +22,7 @@ test("unconfirmed Compensa start is identified without permitting a retry", asyn
     lastSafeStep: "compensa_start_intent",
     externalCaseRef: null,
     manualDataVersion: 0,
+    startedByUserId: runId,
     createdAt: now,
     updatedAt: now,
   } as AutomationRun;
@@ -46,7 +47,7 @@ test("unconfirmed Compensa start is identified without permitting a retry", asyn
   assert.equal(blankReference.incident?.compensaStartUnconfirmed, true);
   assert.equal(blankReference.incident?.canResumeReview, false);
   run.externalCaseRef = "SYNTH-CASE";
-  const confirmed = await new RunsReadService(repository, artifactDownloadStub).get(runId, "admin");
+  const confirmed = await new RunsReadService(repository, artifactDownloadStub).get(runId, "admin", runId);
   assert.equal(confirmed.incident?.compensaStartUnconfirmed, false);
   assert.equal(confirmed.incident?.canResumeReview, true);
 });
